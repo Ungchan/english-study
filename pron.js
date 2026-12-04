@@ -260,3 +260,21 @@ export async function nativeStress(text) {
   }
   return result;
 }
+
+// ---------------- 말한 것을 글로 (검색·원서·대화 입력용) ----------------
+export async function transcribe(wav, lang = 'en-US') {
+  if (window.__mockTranscribe) return window.__mockTranscribe(wav, lang);
+  const { azKey, azRegion } = getSettings();
+  const url = `https://${azRegion}.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1?language=${lang}&format=simple`;
+  const res = await azureFetch(url, {
+    method: 'POST',
+    headers: { 'Ocp-Apim-Subscription-Key': azKey, 'Content-Type': 'audio/wav; codecs=audio/pcm; samplerate=16000', Accept: 'application/json' },
+    body: wav,
+  });
+  if (!res.ok) throw new PronError(`Azure 오류 (${res.status})`, 'api');
+  const json = await res.json();
+  if (json.RecognitionStatus !== 'Success' || !json.DisplayText) {
+    throw new PronError('말소리를 알아듣지 못했어요. 마이크 가까이에서 다시 말해 주세요.', 'nomatch');
+  }
+  return json.DisplayText;
+}

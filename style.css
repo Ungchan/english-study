@@ -158,11 +158,11 @@ label { display: block; font-size: .85rem; color: var(--muted); margin: 10px 0 4
 .pbreak { font-weight: 800; margin: 0 2px; }
 .pbreak.bad { color: var(--bad); }
 .pbreak.warn { color: var(--warn); }
-button.rec { width: 100%; margin-top: 14px; padding: 16px; font-size: 1.05rem; font-weight: 700;
+button.recbtn { width: 100%; margin-top: 14px; padding: 16px; font-size: 1.05rem; font-weight: 700;
   background: var(--accent-soft); border-color: transparent; color: var(--accent); }
-button.rec .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--bad); display: inline-block; }
-button.rec.on { background: var(--bad); color: #fff; }
-button.rec.on .dot { background: #fff; animation: blink 1s infinite; }
+button.recbtn .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--bad); display: inline-block; }
+button.recbtn.on { background: var(--bad); color: #fff; }
+button.recbtn.on .dot { background: #fff; animation: blink 1s infinite; }
 @keyframes blink { 50% { opacity: .25; } }
 .level { height: 6px; background: var(--line); border-radius: 99px; margin: 8px 0 4px; overflow: hidden; }
 .level i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .08s; }

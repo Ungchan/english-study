@@ -2,7 +2,7 @@ import { state, load, save, saveNow, replaceAll, uid, nowIso, getSettings, setSe
 import { sync, scheduleSync, syncEnabled, onSyncChange } from './sync.js';
 import { newSrs, grade, isDue, nextLabel, pullForward, dayStart } from './srs.js';
 import { lookupText, lookupPhoto, parseLessonPdf, followUp, chatReply, summarizeNote, pronunciationCoach, ClaudeError } from './claude.js';
-import { Recorder, assess, ttsUrl, azureReady, VOICES, nativeStress } from './pron.js';
+import { Recorder, assess, ttsUrl, azureReady, VOICES, nativeStress, transcribe } from './pron.js';
 import { analyzeStress, compareStress } from './stress.js';
 
 // ====================== 작은 도우미 ======================
@@ -372,45 +372,56 @@ async function onPhotoChosen(e) {
 $('#photoInput').addEventListener('change', onPhotoChosen);
 $('#galleryInput').addEventListener('change', onPhotoChosen);
 
-// ---------- 음성 입력 (누르고 있는 동안 녹음) ----------
+// ---------- 음성 입력 (한 번 눌러 시작, 다시 눌러 끝) ----------
+// Azure 키가 있으면 Azure로 알아듣고(아이폰에서도 잘 됨), 없으면 브라우저 음성 인식을 쓴다.
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 function bindHoldToTalk(btn, onText, lang = 'en-US') {
-  if (!SR) {
-    btn.addEventListener('click', () => toast('이 브라우저는 음성 인식을 지원하지 않아요. 크롬을 써 주세요.'));
-    return;
-  }
-  let rec = null, finalText = '', active = false;
-  const start = e => {
-    e.preventDefault();
-    if (active) return;
-    active = true; finalText = '';
-    rec = new SR();
-    rec.lang = lang;
-    rec.interimResults = true;
-    rec.continuous = true;
-    rec.onresult = ev => {
-      let interim = '';
-      finalText = '';
-      for (const r of ev.results) (r.isFinal ? (finalText += r[0].transcript) : (interim += r[0].transcript));
-      btn.querySelector('em').textContent = (finalText + interim) || '듣는 중…';
-    };
-    rec.onerror = ev => { if (ev.error !== 'aborted') toast('음성 인식 오류: ' + ev.error); };
-    rec.onend = () => {
-      btn.classList.remove('rec');
-      btn.querySelector('em').textContent = '누르고 말하기';
-      const text = finalText.trim();
-      active = false;
-      if (text) onText(text);
-    };
+  const label = btn.querySelector('em');
+  const idle = '눌러서 말하기';
+  label.textContent = idle;
+  let rec = null, busy = false, timer = null, best = '';
+  const reset = () => { btn.classList.remove('rec'); label.textContent = idle; clearTimeout(timer); };
+
+  async function startAzure() {
+    rec = new Recorder();
+    try { await rec.start(); } catch (err) { rec = null; return toast(err.message, 5000); }
     btn.classList.add('rec');
-    btn.querySelector('em').textContent = '듣는 중…';
+    label.textContent = '듣는 중… 다 말하면 누르기';
+    timer = setTimeout(() => btn.click(), 30000);
+  }
+  async function stopAzure() {
+    const r = rec; rec = null; reset();
+    const out = await r.stop();
+    if (out.seconds < 0.5) return toast('너무 짧아요. 말한 뒤에 다시 눌러 주세요.');
+    busy = true; label.textContent = '알아듣는 중…';
+    try { onText(await transcribe(out.wav, lang)); }
+    catch (err) { toast(err.message || String(err), 5000); }
+    finally { busy = false; label.textContent = idle; }
+  }
+  function startBrowser() {
+    if (!SR) return toast('이 브라우저는 음성 인식이 안 돼요. 설정에 Azure 음성 키를 넣으면 쓸 수 있어요.', 5000);
+    best = '';
+    rec = new SR();
+    rec.lang = lang; rec.interimResults = true; rec.continuous = true;
+    rec.onresult = ev => {
+      let t = '';
+      for (const r of ev.results) t += r[0].transcript;
+      best = t; // 아이폰은 '확정' 표시 없이 끝나는 경우가 있어 마지막 들은 글을 그대로 쓴다
+      label.textContent = t || '듣는 중…';
+    };
+    rec.onerror = ev => { if (!['aborted', 'no-speech'].includes(ev.error)) toast('음성 인식 오류: ' + ev.error + ' (설정에 Azure 키를 넣으면 더 잘 돼요)', 5000); };
+    rec.onend = () => { rec = null; reset(); const t = best.trim(); if (t) onText(t); };
+    btn.classList.add('rec');
+    label.textContent = '듣는 중… 다 말하면 누르기';
     rec.start();
-  };
-  const stop = () => { if (rec && active) setTimeout(() => rec.stop(), 250); };
-  btn.addEventListener('pointerdown', start);
-  btn.addEventListener('pointerup', stop);
-  btn.addEventListener('pointerleave', stop);
-  btn.addEventListener('pointercancel', stop);
+    timer = setTimeout(() => rec?.stop(), 30000);
+  }
+  btn.addEventListener('click', e => {
+    e.preventDefault();
+    if (busy) return;
+    if (azureReady()) return rec ? stopAzure() : startAzure();
+    if (rec) rec.stop(); else startBrowser();
+  });
   btn.addEventListener('contextmenu', e => e.preventDefault());
 }
 
@@ -531,7 +542,7 @@ screens.ask = () => {
       </div>
     </div>
     <div class="bigbtns">
-      <button class="bigbtn" id="askMic"><span>🎤</span><em>누르고 말하기</em></button>
+      <button class="bigbtn" id="askMic"><span>🎤</span><em>눌러서 말하기</em></button>
       <button class="bigbtn" id="askCam"><span>📷</span>사진으로</button>
     </div>
     <div class="card" style="margin-top:12px">
@@ -585,7 +596,7 @@ screens.chat = () => {
     <div class="chatbar">
       <textarea id="chatInput" rows="2" placeholder="예: 'look forward to' 뒤에 동사원형 써도 돼?"></textarea>
       <div class="row">
-        <button class="bigbtn" id="chatMic" style="padding:8px 12px;flex-direction:row;border-radius:12px"><span style="font-size:1.1rem">🎤</span><em>누르고 말하기</em></button>
+        <button class="bigbtn" id="chatMic" style="padding:8px 12px;flex-direction:row;border-radius:12px"><span style="font-size:1.1rem">🎤</span><em>눌러서 말하기</em></button>
         <span class="grow"></span>
         <button class="primary" id="chatSend">보내기</button>
       </div>
@@ -785,7 +796,7 @@ screens.book = () => {
     </div>
     <div class="bigbtns">
       <button class="bigbtn wide primary" id="bkCam"><span>📷</span>찍어서 묻기</button>
-      <button class="bigbtn" id="bkMic"><span>🎤</span><em>누르고 말하기</em></button>
+      <button class="bigbtn" id="bkMic"><span>🎤</span><em>눌러서 말하기</em></button>
       <button class="bigbtn" id="bkType"><span>⌨️</span>입력하기</button>
     </div>
     <p class="small muted center">밑줄을 긋거나 손가락으로 짚고 찍으면 그 부분만 해석해요.</p>
@@ -1052,7 +1063,7 @@ function openPractice(text, source) {
       <span class="grow"></span>${best != null ? `<span class="chip">최고 ${best}점 · ${past.length}번</span>` : ''}
     </div>
     ${azureReady() ? '' : `<div class="notice" style="margin-top:10px">발음 점수를 보려면 <a href="#settings" data-close>설정</a>에서 Azure 음성 키를 넣어 주세요.</div>`}
-    <button class="rec" id="prRec" ${azureReady() ? '' : 'disabled'}><span class="dot"></span><span id="prRecTxt">눌러서 녹음 시작</span></button>
+    <button class="recbtn" id="prRec" ${azureReady() ? '' : 'disabled'}><span class="dot"></span><span id="prRecTxt">눌러서 녹음 시작</span></button>
     <div class="level" id="prLevel"><i></i></div>
     <div id="prOut"></div>`);
   pr.native = azureReady() ? nativeStress(text).catch(() => null) : Promise.resolve(null);
