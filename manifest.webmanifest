@@ -1,0 +1,30 @@
+{
+  "name": "영어 공부",
+  "short_name": "영어 공부",
+  "start_url": "./#home",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f7f6fb",
+  "theme_color": "#7c4dce",
+  "lang": "ko",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "원서 찍기", "short_name": "원서", "url": "./#book", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "검색", "url": "./#ask", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "복습", "url": "./#review", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] }
+  ],
+  "share_target": {
+    "action": "./share-target",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "files": [
+        { "name": "files", "accept": ["application/pdf", ".pdf", "image/*"] }
+      ]
+    }
+  }
+}

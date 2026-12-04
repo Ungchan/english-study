@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#7c4dce">
+  <title>영어 공부</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="topbar">
+    <h1 id="title">영어 공부</h1>
+    <span id="netstate" hidden>오프라인</span>
+  </header>
+
+  <main id="view"></main>
+
+  <nav id="tabs">
+    <a href="#home" data-tab="home"><span>🏠</span>홈</a>
+    <a href="#ask" data-tab="ask"><span>🔎</span>검색</a>
+    <a href="#book" data-tab="book"><span>📖</span>원서</a>
+    <a href="#review" data-tab="review"><span>🔁</span>복습<b id="dueBadge" hidden></b></a>
+    <a href="#more" data-tab="more"><span>☰</span>더보기</a>
+  </nav>
+
+  <!-- 결과·대화 상자 -->
+  <div id="sheet" hidden>
+    <div id="sheetBackdrop"></div>
+    <section id="sheetBody"></section>
+  </div>
+
+  <div id="toast" hidden></div>
+
+  <input type="file" id="photoInput" accept="image/*" capture="environment" hidden>
+  <input type="file" id="galleryInput" accept="image/*" hidden>
+  <input type="file" id="pdfInput" accept="application/pdf" multiple hidden>
+  <input type="file" id="restoreInput" accept="application/json" hidden>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
