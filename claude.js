@@ -258,3 +258,31 @@ export function parseLessonPdf({ base64 }) {
     effort: 'medium',
   });
 }
+
+// 발음 평가 결과 → 한국어 발음 코칭
+const PRON_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['summary', 'tips', 'focus_words'],
+  properties: {
+    summary: { type: 'string', description: 'Korean, 1-2 short lines: overall impression, starting with what went well.' },
+    tips: {
+      type: 'array', description: 'At most 3 most useful fixes, most important first. Skip trivial issues.',
+      items: {
+        type: 'object', additionalProperties: false, required: ['target', 'problem', 'fix'],
+        properties: {
+          target: { type: 'string', description: 'The English word this tip is about, exactly as in the sentence; or "리듬" / "억양" for sentence-level tips.' },
+          problem: { type: 'string', description: 'Korean, one line: what it sounded like.' },
+          fix: { type: 'string', description: 'Korean, 1-2 lines: concrete mouth/tongue/stress instruction a Korean speaker can follow.' },
+        },
+      },
+    },
+    focus_words: { type: 'array', items: { type: 'string' }, description: 'Words (from the sentence) worth drilling later. Empty if none.' },
+  },
+};
+
+export function pronunciationCoach({ text, report }) {
+  return callJson({
+    content: [{ type: 'text', text: `The learner read this sentence aloud: "${text}"\n\nAzure pronunciation assessment (0-100 scores; phoneme scores in IPA; ErrorType Mispronunciation/Omission/Insertion; breaks: UnexpectedBreak = paused where natives would not, MissingBreak = no pause where natives would):\n${report}\n\nAs a pronunciation coach for a Korean adult, explain the most important problems. Use typical Korean-speaker issues (r/l, f/p, v/b, th, z/j, vowel length, added vowels after final consonants, syllable-timed rhythm, flat stress, linking) only when the data supports them. Do not invent problems the data does not show. If the scores are high, say so and give at most one polishing tip.` }],
+    schema: PRON_SCHEMA,
+    effort: 'low',
+  });
+}

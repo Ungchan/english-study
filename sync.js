@@ -3,7 +3,7 @@
 import { state, getSettings, setSettings, saveNow } from './store.js';
 
 const FILE = 'data.json';
-const SYNCED = ['lookups', 'cards', 'lessons', 'books', 'notes'];   // 목록형 기록
+const SYNCED = ['lookups', 'cards', 'lessons', 'books', 'notes', 'pron'];   // 목록형 기록
 // queue(대기 요청), chat(진행 중 대화)은 기기 안에만 둔다.
 
 export class SyncError extends Error {

@@ -1,7 +1,8 @@
 import { state, load, save, saveNow, replaceAll, uid, nowIso, getSettings, setSettings, touch, hooks } from './store.js';
 import { sync, scheduleSync, syncEnabled, onSyncChange } from './sync.js';
 import { newSrs, grade, isDue, nextLabel, pullForward, dayStart } from './srs.js';
-import { lookupText, lookupPhoto, parseLessonPdf, followUp, chatReply, summarizeNote, ClaudeError } from './claude.js';
+import { lookupText, lookupPhoto, parseLessonPdf, followUp, chatReply, summarizeNote, pronunciationCoach, ClaudeError } from './claude.js';
+import { Recorder, assess, ttsUrl, azureReady, VOICES } from './pron.js';
 
 // ====================== 작은 도우미 ======================
 
@@ -39,7 +40,7 @@ function daysSince(iso) {
 // 아이폰·아이패드: 다른 앱에서 '공유'로 보내기가 안 되므로 안내 문구를 바꾼다.
 const IS_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
-const SOURCE_LABEL = { hailey: '헤일리', book: '원서', textbook: '교재', paper: '논문', other: '기타', note: '질문 노트' };
+const SOURCE_LABEL = { hailey: '헤일리', book: '원서', textbook: '교재', paper: '논문', other: '기타', note: '질문 노트', pron: '발음' };
 
 function sourceText(src) {
   if (!src) return '';
@@ -877,6 +878,7 @@ screens.review = () => {
       ${[['again', '다시'], ['hard', '헷갈려요'], ['good', '알아요'], ['easy', '쉬워요']].map(([k, t]) =>
         `<button class="${k}" data-grade="${k}">${t}<small>${nextLabel(card.srs, k)}</small></button>`).join('')}
     </div>
+    <button class="ghost full hidden" id="sayIt" style="margin-top:8px" data-pron="${esc(english)}">🎤 소리 내어 따라 말하기</button>
     ${card.lookupId ? `<button class="ghost full" id="openSrc" style="margin-top:8px">처음 찾아본 해석 보기</button>` : ''}
     ${card.source?.noteId ? `<button class="ghost full" id="openNote" style="margin-top:8px">질문 노트 보기</button>` : ''}`;
   $('#openNote')?.addEventListener('click', () => {
@@ -887,6 +889,7 @@ screens.review = () => {
     $('#back').classList.remove('hidden');
     $('#reveal').classList.add('hidden');
     $('#grades').classList.remove('hidden');
+    $('#sayIt').classList.remove('hidden');
     if (!enFront) speak(english);
   };
   $('#grades').onclick = e => {
@@ -906,9 +909,243 @@ screens.review = () => {
   });
 };
 
+// ====================== 발음 연습 ======================
+
+const pr = { rec: null, timer: null, audio: null, mineUrl: null };
+const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';
+const mic = text => `<button class="speak" data-pron="${esc(text)}" title="따라 말하기">🎤</button>`;
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-pron]');
+  if (b) { e.preventDefault(); e.stopPropagation(); openPractice(b.dataset.pron); }
+});
+
+// 원어민 목소리: Azure가 있으면 Azure, 없으면 기기 목소리
+async function playNative(text, slow) {
+  if (!azureReady()) return speak(text, slow ? 0.7 : 0.95);
+  // 아이폰은 버튼을 누른 그 순간에 재생을 시작해야 해서, 먼저 빈 소리로 열어 둔다
+  if (!pr.audio) pr.audio = new Audio();
+  pr.audio.src = SILENT;
+  pr.audio.play().catch(() => {});
+  try {
+    pr.audio.src = await ttsUrl(text, slow);
+    await pr.audio.play();
+  } catch {
+    speak(text, slow ? 0.7 : 0.95);
+  }
+}
+
+function scoreClass(a) { return a == null ? '' : a >= 85 ? 'good' : a >= 65 ? 'ok' : 'bad'; }
+
+function weakWords(r) {
+  return r.words.filter(w => w.e === 'Mispronunciation' || (w.e === 'None' && w.a != null && w.a < 70));
+}
+
+// Claude에게 넘길 짧은 보고서
+function pronReport(r) {
+  const s = r.scores;
+  const lines = [`Scores: overall ${s.pron}, accuracy ${s.acc}, fluency ${s.flu}, completeness ${s.comp}${s.pros != null ? `, prosody ${s.pros}` : ''}${r.monotone ? ' (intonation flagged as monotone)' : ''}`,
+    `Recognized: "${r.heard}"`];
+  for (const w of r.words) {
+    const flags = [w.e !== 'None' ? w.e : '', w.br || ''].filter(Boolean).join(', ');
+    const weakPh = w.ph.filter(p => p[1] != null && p[1] < 70).map(p => `/${p[0]}/ ${p[1]}`).join(' ');
+    if (flags || (w.a != null && w.a < 85)) lines.push(`- ${w.w}: ${w.a ?? '-'}${flags ? ` [${flags}]` : ''}${weakPh ? ` weak phonemes: ${weakPh}` : ''}`);
+  }
+  return lines.join('\n');
+}
+
+function wordsHtml(r) {
+  return r.words.map((w, i) => {
+    const br = w.br === 'UnexpectedBreak' ? '<span class="pbreak bad" title="여기서 끊지 않아도 돼요">‖</span>'
+      : w.br === 'MissingBreak' ? '<span class="pbreak warn" title="여기서 살짝 쉬어 주세요">/</span>' : '';
+    const cls = w.e === 'Omission' ? 'omit' : w.e === 'Insertion' ? 'ins' : w.e === 'Mispronunciation' ? 'bad' : scoreClass(w.a);
+    return `${br}<span class="pw ${cls}" data-wi="${i}">${esc(w.d || w.w)}</span>`;
+  }).join(' ');
+}
+
+function scoreTiles(s) {
+  const t = [['발음', s.pron, true], ['정확도', s.acc], ['유창성', s.flu], ['운율', s.pros], ['완성도', s.comp]].filter(x => x[1] != null);
+  return `<div class="ptiles">${t.map(([k, v, main]) => `<div class="ptile ${main ? 'main' : ''} ${scoreClass(v)}"><b>${v}</b><span>${k}</span></div>`).join('')}</div>`;
+}
+
+function savePron(r, source) {
+  const rec = { id: uid(), text: r.text, heard: r.heard, scores: r.scores, monotone: r.monotone,
+    words: r.words.map(w => ({ w: w.w, a: w.a, e: w.e, br: w.br, ...(w.a != null && w.a < 85 ? { ph: w.ph } : {}) })),
+    tips: null, source: source || null, createdAt: nowIso(), updatedAt: nowIso() };
+  state.db.pron.unshift(rec);
+  if (state.db.pron.length > 500) state.db.pron.length = 500;
+  save();
+  return rec;
+}
+
+// 약한 단어 → 발음 카드 (이미 있으면 복습을 앞당김)
+function makePronCards(rec) {
+  const made = [];
+  const words = new Set(weakWords(rec).map(w => w.w.toLowerCase().replace(/[^a-z'-]/g, '')).filter(w => w.length > 1));
+  for (const t of rec.tips?.focus_words || []) words.add(t.toLowerCase().replace(/[^a-z'-]/g, ''));
+  for (const word of words) {
+    if (!word) continue;
+    const tip = rec.tips?.tips?.find(t => t.target.toLowerCase().replace(/[^a-z'-]/g, '') === word);
+    const back = tip ? `${tip.problem} → ${tip.fix}` : '천천히 또박또박 다시 말해 보세요.';
+    const old = state.db.cards.find(c => !c.deleted && c.type === 'pron' && c.front.toLowerCase() === word);
+    if (old) { old.srs = pullForward(old.srs); old.back = back; old.ctx = rec.text; old.updatedAt = nowIso(); }
+    else made.push(makeCard({ type: 'pron', front: word, back, ctx: rec.text, source: { type: 'pron', pronId: rec.id } }));
+  }
+  save(); updateBadge();
+  return made.length;
+}
+
+function openPractice(text, source) {
+  text = String(text || '').trim();
+  if (!text) return;
+  stopRecording(true);
+  const past = state.db.pron.filter(p => p.text === text);
+  const best = past.length ? Math.max(...past.map(p => p.scores.pron || 0)) : null;
+  openSheet(`
+    <h2>🎤 따라 말하기</h2>
+    <div class="ptext" id="prText">${esc(text)}</div>
+    <div class="row">
+      <button id="prNative">🔊 원어민</button><button id="prSlow">🐢 천천히</button>
+      <button id="prMine" hidden>▶ 내 목소리</button>
+      <span class="grow"></span>${best != null ? `<span class="chip">최고 ${best}점 · ${past.length}번</span>` : ''}
+    </div>
+    ${azureReady() ? '' : `<div class="notice" style="margin-top:10px">발음 점수를 보려면 <a href="#settings" data-close>설정</a>에서 Azure 음성 키를 넣어 주세요.</div>`}
+    <button class="rec" id="prRec" ${azureReady() ? '' : 'disabled'}><span class="dot"></span><span id="prRecTxt">눌러서 녹음 시작</span></button>
+    <div class="level" id="prLevel"><i></i></div>
+    <div id="prOut"></div>`);
+  $('#prNative').onclick = () => playNative(text, false);
+  $('#prSlow').onclick = () => playNative(text, true);
+  $('#prMine').onclick = () => { if (pr.mineUrl) { if (!pr.audio) pr.audio = new Audio(); pr.audio.src = pr.mineUrl; pr.audio.play(); } };
+  $('#prRec').onclick = () => (pr.rec ? finishRecording(text, source) : beginRecording());
+}
+
+async function beginRecording() {
+  speechSynthesis?.cancel();
+  pr.audio?.pause();
+  const rec = new Recorder(lv => { const i = $('#prLevel i'); if (i) i.style.width = `${Math.round(lv * 100)}%`; });
+  try {
+    await rec.start();
+  } catch (err) { return toast(err.message, 5000); }
+  pr.rec = rec;
+  $('#prRec').classList.add('on');
+  $('#prRecTxt').textContent = '말하고 나서 눌러 끝내기';
+  $('#prOut').innerHTML = '';
+  pr.timer = setTimeout(() => $('#prRec')?.click(), 25000); // 너무 길면 자동으로 끝
+}
+
+async function stopRecording(discard) {
+  clearTimeout(pr.timer);
+  if (!pr.rec) return null;
+  const rec = pr.rec;
+  pr.rec = null;
+  const out = await rec.stop();
+  return discard ? null : out;
+}
+
+async function finishRecording(text, source) {
+  const out = await stopRecording(false);
+  $('#prRec')?.classList.remove('on');
+  if ($('#prRecTxt')) $('#prRecTxt').textContent = '다시 녹음';
+  if ($('#prLevel i')) $('#prLevel i').style.width = '0';
+  if (!out) return;
+  if (out.seconds < 0.6) return toast('너무 짧아요. 문장을 다 말한 뒤에 눌러 주세요.');
+  if (pr.mineUrl) URL.revokeObjectURL(pr.mineUrl);
+  pr.mineUrl = URL.createObjectURL(out.wav);
+  $('#prMine').hidden = false;
+  const box = $('#prOut');
+  box.innerHTML = '<div class="muted center" style="padding:16px">듣고 채점하는 중…</div>';
+  setBusy(1);
+  let r;
+  try {
+    r = await assess(out.wav, text);
+  } catch (err) {
+    box.innerHTML = `<div class="notice">${esc(err.message || err)}</div>`;
+    return;
+  } finally { setBusy(-1); }
+  const rec = savePron(r, source);
+  $('#prText').innerHTML = wordsHtml(r);
+  box.innerHTML = `${scoreTiles(r.scores)}
+    <p class="small muted">초록 잘함 · 주황 아쉬움 · 빨강 틀림 · 회색 빠뜨림 · <b style="color:var(--bad)">‖</b> 끊지 않아도 되는 곳 · <b style="color:var(--warn)">/</b> 쉬면 좋은 곳. 단어를 누르면 자세히 볼 수 있어요.</p>
+    ${r.monotone ? '<div class="notice">억양이 조금 평평해요. 중요한 단어를 더 높고 길게 말해 보세요.</div>' : ''}
+    <div id="prWord"></div>
+    <div class="card coach" id="prCoach"><h2>Claude 코치</h2><div class="muted small">결과를 보고 고칠 점을 정리하는 중…</div></div>`;
+  $('#prText').onclick = e => {
+    const s = e.target.closest('[data-wi]');
+    if (!s) return;
+    const w = r.words[+s.dataset.wi];
+    $('#prWord').innerHTML = `<div class="card small"><div class="row"><b class="grow" style="font-size:1.1rem">${esc(w.d || w.w)}</b>
+      <span class="chip ${scoreClass(w.a)}">${w.e === 'Omission' ? '빠뜨림' : w.e === 'Insertion' ? '덧붙임' : `${w.a ?? '-'}점`}</span>
+      <button class="tiny" id="prWordPlay">🔊</button></div>
+      ${w.ph.length ? `<div class="phs">${w.ph.map(([p, a]) => `<span class="ph ${scoreClass(a)}">/${esc(p)}/<small>${a ?? ''}</small></span>`).join('')}</div>` : ''}</div>`;
+    $('#prWordPlay').onclick = () => playNative(w.w, true);
+  };
+  // Claude 코칭 (키가 없으면 건너뜀)
+  if (!getSettings().apiKey && !window.__mockClaude) {
+    $('#prCoach').innerHTML = '<h2>Claude 코치</h2><div class="small muted">Claude API 키를 넣으면 고칠 점을 한국어로 알려줘요.</div>';
+    const n = makePronCards(rec);
+    if (n) toast(`약한 단어 ${n}개를 발음 카드로 저장했어요`);
+    return;
+  }
+  try {
+    const tips = await pronunciationCoach({ text, report: pronReport(r) });
+    rec.tips = tips; rec.updatedAt = nowIso(); save();
+    if (!$('#prCoach')) return;
+    $('#prCoach').innerHTML = `<h2>Claude 코치</h2><p>${esc(tips.summary)}</p>
+      ${tips.tips.map(t => `<div class="tip"><b>${esc(t.target)}</b> <span class="muted">${esc(t.problem)}</span><div>→ ${esc(t.fix)}</div></div>`).join('')}`;
+  } catch (err) {
+    if ($('#prCoach')) $('#prCoach').innerHTML = `<h2>Claude 코치</h2><div class="small muted">${esc(err.message || err)}</div>`;
+  }
+  const n = makePronCards(rec);
+  if (n) toast(`약한 단어 ${n}개를 발음 카드로 저장했어요`);
+}
+
+// ---------- 발음 화면 ----------
+screens.pron = () => {
+  const recs = state.db.pron;
+  const lesson = [...state.db.lessons].sort((a, b) => b.no - a.no)[0];
+  // 자주 틀리는 단어
+  const tally = new Map();
+  for (const p of recs.slice(0, 100)) for (const w of weakWords(p)) {
+    const k = w.w.toLowerCase();
+    tally.set(k, (tally.get(k) || 0) + 1);
+  }
+  const weak = [...tally.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
+  const avg = list => list.length ? Math.round(list.reduce((n, p) => n + (p.scores.pron || 0), 0) / list.length) : null;
+  const week = recs.filter(p => Date.now() - new Date(p.createdAt) < 7 * 86400000);
+  const prevWeek = recs.filter(p => { const d = Date.now() - new Date(p.createdAt); return d >= 7 * 86400000 && d < 14 * 86400000; });
+  view.innerHTML = `
+    <div class="card">
+      <h2>🎤 발음 연습</h2>
+      <textarea id="prInput" rows="2" placeholder="연습할 영어 문장을 넣으세요"></textarea>
+      <button class="primary full" id="prGo" style="margin-top:8px">따라 말하기</button>
+      ${azureReady() ? '' : '<p class="small muted">점수를 보려면 <a href="#settings">설정</a>에서 Azure 음성 키를 넣어 주세요.</p>'}
+    </div>
+    ${week.length ? `<div class="card"><h2>이번 주</h2><div class="row"><div class="big">${avg(week)}</div>
+      <div class="grow muted">평균 점수 · ${week.length}번 연습</div>
+      ${avg(prevWeek) != null ? `<span class="chip ${avg(week) >= avg(prevWeek) ? 'good' : 'warn'}">지난주 ${avg(prevWeek)}</span>` : ''}</div></div>` : ''}
+    ${lesson ? `<div class="card"><h2>헤일리 Lesson ${lesson.no} · ${esc(lesson.pattern)}</h2>
+      <ul class="list">${lesson.sentences.map(s => {
+        const b = recs.filter(p => p.text === s.en);
+        const top = b.length ? Math.max(...b.map(p => p.scores.pron || 0)) : null;
+        return `<li data-practice="${esc(s.en)}"><div class="row"><div class="grow"><div class="en">${esc(s.en)}</div>
+          <div class="small muted">${esc(s.ko)}</div></div>${top != null ? `<span class="chip ${scoreClass(top)}">${top}</span>` : '<span class="muted">🎤</span>'}</div></li>`;
+      }).join('')}</ul></div>` : ''}
+    ${weak.length ? `<div class="card"><h2>자주 틀리는 단어</h2><div class="row">${weak.map(([w, n]) =>
+      `<button class="tiny" data-practice="${esc(w)}">${esc(w)} <small class="muted">${n}</small></button>`).join('')}</div></div>` : ''}
+    <div class="card"><h2>연습 기록</h2><ul class="list">${recs.slice(0, 30).map(p => `<li data-practice="${esc(p.text)}">
+      <div class="row"><div class="grow"><div class="en">${esc(p.text)}</div><div class="small muted">${fmtDate(p.createdAt)}${p.tips?.summary ? ' · ' + esc(p.tips.summary) : ''}</div></div>
+      <span class="chip ${scoreClass(p.scores.pron)}">${p.scores.pron ?? '-'}</span></div></li>`).join('') || '<li class="muted">아직 없어요. 헤일리 문장부터 해 보세요.</li>'}</ul></div>`;
+  $('#prGo').onclick = () => openPractice($('#prInput').value);
+  view.onclick = e => {
+    const li = e.target.closest('[data-practice]');
+    if (li) openPractice(li.dataset.practice, lesson && lesson.sentences.some(s => s.en === li.dataset.practice) ? { type: 'hailey', lessonNo: lesson.no } : null);
+  };
+};
+
 // ---------- 더보기 ----------
 screens.more = () => {
   view.innerHTML = `
+    <a class="card btn" href="#pron" style="display:flex;justify-content:flex-start">🎤 발음 연습 (${state.db.pron.length})</a>
     <a class="card btn" href="#lessons" style="display:flex;justify-content:flex-start">💜 헤일리 레슨 (${state.db.lessons.length})</a>
     <a class="card btn" href="#library" style="display:flex;justify-content:flex-start">🗂️ 저장함 (찾아본 것 ${state.db.lookups.length} · 질문 노트 ${state.db.notes.length})</a>
     <a class="card btn" href="#cards" style="display:flex;justify-content:flex-start">🃏 복습 카드 (${state.db.cards.filter(c => !c.deleted).length})</a>
@@ -968,7 +1205,7 @@ function showLesson(l) {
     <p class="explain">${esc(l.explanation)}</p>
     ${l.meanings?.length ? `<p class="small muted">${l.meanings.map(esc).join(' · ')}</p>` : ''}
     <h3>오늘의 문장</h3>
-    <ul class="list sentences">${l.sentences.map(s => `<li><div class="en">${esc(s.en)} ${spk(s.en)}</div><div class="small muted">${esc(s.ko)}</div></li>`).join('')}</ul>
+    <ul class="list sentences">${l.sentences.map(s => `<li><div class="en">${esc(s.en)} ${spk(s.en)}${mic(s.en)}</div><div class="small muted">${esc(s.ko)}</div></li>`).join('')}</ul>
     ${l.vocab?.length ? `<h3>Vocab</h3><p class="small">${l.vocab.map(v => `<b>${esc(v.en)}</b> ${esc(v.ko)}`).join(' · ')}</p>` : ''}
     ${l.quiz?.length ? `<h3>복습 퀴즈 — ${esc(l.reviewTitle)}</h3>${l.quiz.map((q, i) => `
       <div class="card small" data-q="${i}"><div>${esc(q.ko)}</div><div><b>${esc(q.en)}</b></div>
@@ -1059,6 +1296,17 @@ screens.settings = () => {
           : s.lastSyncAt ? `마지막 동기화 ${fmtDate(s.lastSyncAt)}` : '아직 동기화 안 함'}</span></div>
     </div>
     <div class="card">
+      <h2>발음 평가 (Azure 음성)</h2>
+      <p class="small muted">Azure 포털 → 음성 서비스 → <b>키 및 엔드포인트</b>의 키 1과 지역. 키는 이 기기에만 저장돼요.</p>
+      <label>키</label>
+      <input type="password" id="stAzKey" value="${esc(s.azKey)}" placeholder="Azure 음성 키" autocomplete="off">
+      <label>지역</label>
+      <input type="text" id="stAzRegion" value="${esc(s.azRegion)}" placeholder="koreacentral">
+      <label>원어민 목소리</label>
+      <select id="stAzVoice">${VOICES.map(([v, t]) => `<option value="${v}" ${s.azVoice === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <div class="row" style="margin-top:12px"><button class="primary" id="stAzSave">저장</button><button id="stAzTest">🔊 목소리 시험</button></div>
+    </div>
+    <div class="card">
       <h2>백업</h2>
       <p class="small muted">동기화와 별개로, 기록 전체를 파일로 받아 둘 수 있어요.</p>
       <div class="row"><button id="stExport">⬇️ 백업 받기</button><button id="stImport">⬆️ 백업 불러오기</button></div>
@@ -1084,6 +1332,16 @@ screens.settings = () => {
     a.click();
   };
   $('#stImport').onclick = () => $('#restoreInput').click();
+  const saveAz = () => setSettings({ azKey: $('#stAzKey').value.trim(), azRegion: $('#stAzRegion').value.trim().toLowerCase().replace(/\s+/g, '') || 'koreacentral', azVoice: $('#stAzVoice').value });
+  $('#stAzSave').onclick = () => { saveAz(); toast('저장했어요'); };
+  $('#stAzTest').onclick = async () => {
+    saveAz();
+    if (!azureReady()) return toast('키를 먼저 넣어 주세요');
+    if (!pr.audio) pr.audio = new Audio();
+    pr.audio.src = SILENT; pr.audio.play().catch(() => {});
+    try { pr.audio.src = await ttsUrl('Hi! Your pronunciation coach is ready.'); await pr.audio.play(); toast('연결됐어요'); }
+    catch (err) { toast(err.message || String(err), 5000); }
+  };
 };
 $('#restoreInput').addEventListener('change', async e => {
   const file = e.target.files[0];
@@ -1100,7 +1358,7 @@ $('#restoreInput').addEventListener('change', async e => {
 
 // ====================== 라우터 ======================
 
-const TAB_OF = { lessons: 'more', library: 'more', cards: 'more', settings: 'more' };
+const TAB_OF = { pron: 'more', lessons: 'more', library: 'more', cards: 'more', settings: 'more' };
 function rerender() {
   const name = (location.hash || '#home').slice(1);
   const fn = screens[name] || screens.home;

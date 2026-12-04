@@ -42,6 +42,7 @@ export function emptyDb() {
     books: [],     // 원서
     queue: [],     // 인터넷이 안 될 때 등 아직 처리 못 한 요청
     notes: [],     // 대화를 정리한 질문 노트
+    pron: [],      // 발음 연습 기록
     chat: null,    // 지금 진행 중인 대화 { startedAt, messages: [{role, content}] }
     deleted: {},   // 지운 기록 { id: 지운 시각 } — 다른 기기에서 되살아나지 않게
   };
@@ -99,6 +100,9 @@ const DEFAULT_SETTINGS = {
   ghRepo: 'Ungchan/english-study-data',
   lastSyncAt: null,
   lastSyncError: '',
+  azKey: '',
+  azRegion: 'koreacentral',
+  azVoice: 'en-US-AvaNeural',
 };
 
 export function getSettings() {
