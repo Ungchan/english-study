@@ -96,7 +96,7 @@ function client() {
   return new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
 }
 
-async function callJson({ content, schema, effort = 'low', system = SYSTEM }) {
+async function callJson({ content, schema, effort = 'low', system = SYSTEM, model }) {
   // 테스트용: window.__mockClaude가 있으면 실제 API 대신 사용
   if (window.__mockClaude) return window.__mockClaude({ content, schema });
 
@@ -105,7 +105,7 @@ async function callJson({ content, schema, effort = 'low', system = SYSTEM }) {
     system,
     messages: [{ role: 'user', content }],
     output_config: { effort, format: { type: 'json_schema', schema } },
-  });
+  }, model);
   const text = textOf(response);
   try {
     return JSON.parse(text);
@@ -119,8 +119,8 @@ function textOf(response) {
 }
 
 // 모든 호출의 공통 부분: 모델 선택, 거절 시 대체 모델, 오류 메시지
-async function request(body) {
-  const { model } = getSettings();
+async function request(body, modelOverride) {
+  const model = modelOverride || getSettings().model;
   const params = { model, ...body };
   let response;
   try {
@@ -284,5 +284,6 @@ export function pronunciationCoach({ text, report }) {
     content: [{ type: 'text', text: `The learner read this sentence aloud: "${text}"\n\nAzure pronunciation assessment (0-100 scores; phoneme scores in IPA; ErrorType Mispronunciation/Omission/Insertion; breaks: UnexpectedBreak = paused where natives would not, MissingBreak = no pause where natives would):\n${report}\n\nAs a pronunciation coach for a Korean adult, explain the most important problems. Use typical Korean-speaker issues (r/l, f/p, v/b, th, z/j, vowel length, added vowels after final consonants, syllable-timed rhythm, flat stress, linking) only when the data supports them. If word or sentence stress data is given, include a stress/rhythm tip when the difference is clear (e.g. which syllable or word to make louder and longer, which function words to reduce). Do not invent problems the data does not show. If the scores are high, say so and give at most one polishing tip.` }],
     schema: PRON_SCHEMA,
     effort: 'low',
+    model: getSettings().coachModel,
   });
 }

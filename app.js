@@ -1358,6 +1358,9 @@ screens.settings = () => {
       <input type="password" id="stAzKey" value="${esc(s.azKey)}" placeholder="Azure 음성 키" autocomplete="off">
       <label>지역</label>
       <input type="text" id="stAzRegion" value="${esc(s.azRegion)}" placeholder="koreacentral">
+      <label>발음 코치 모델 <span class="muted small">(연습 한 번당 대략: Opus 20~35원 · Sonnet 10~17원 · Haiku 1원 미만)</span></label>
+      <select id="stCoach">${[['claude-sonnet-5-5', 'Claude Sonnet 5.5 (기본)'], ['claude-haiku-5-5', 'Claude Haiku 5.5 (가장 저렴)'], ['claude-opus-5-5', 'Claude Opus 5.5 (가장 정확)']]
+        .map(([v, t]) => `<option value="${v}" ${s.coachModel === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
       <label>원어민 목소리</label>
       <select id="stAzVoice">${VOICES.map(([v, t]) => `<option value="${v}" ${s.azVoice === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
       <div class="row" style="margin-top:12px"><button class="primary" id="stAzSave">저장</button><button id="stAzTest">🔊 목소리 시험</button></div>
@@ -1388,8 +1391,9 @@ screens.settings = () => {
     a.click();
   };
   $('#stImport').onclick = () => $('#restoreInput').click();
-  const saveAz = () => setSettings({ azKey: $('#stAzKey').value.trim(), azRegion: $('#stAzRegion').value.trim().toLowerCase().replace(/\s+/g, '') || 'koreacentral', azVoice: $('#stAzVoice').value });
+  const saveAz = () => setSettings({ azKey: $('#stAzKey').value.trim(), azRegion: $('#stAzRegion').value.trim().toLowerCase().replace(/\s+/g, '') || 'koreacentral', azVoice: $('#stAzVoice').value, coachModel: $('#stCoach').value });
   $('#stAzSave').onclick = () => { saveAz(); toast('저장했어요'); };
+  $('#stCoach').onchange = () => { saveAz(); toast('발음 코치 모델을 바꿨어요'); };
   $('#stAzTest').onclick = async () => {
     saveAz();
     if (!azureReady()) return toast('키를 먼저 넣어 주세요');

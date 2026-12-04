@@ -100,6 +100,7 @@ const DEFAULT_SETTINGS = {
   ghRepo: 'Ungchan/english-study-data',
   lastSyncAt: null,
   lastSyncError: '',
+  coachModel: 'claude-sonnet-5-5', // 발음 코치는 짧은 팁이라 더 싼 모델
   azKey: '',
   azRegion: 'koreacentral',
   azVoice: 'en-US-AvaNeural',
