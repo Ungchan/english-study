@@ -2,7 +2,8 @@ import { state, load, save, saveNow, replaceAll, uid, nowIso, getSettings, setSe
 import { sync, scheduleSync, syncEnabled, onSyncChange } from './sync.js';
 import { newSrs, grade, isDue, nextLabel, pullForward, dayStart } from './srs.js';
 import { lookupText, lookupPhoto, parseLessonPdf, followUp, chatReply, summarizeNote, pronunciationCoach, ClaudeError } from './claude.js';
-import { Recorder, assess, ttsUrl, azureReady, VOICES } from './pron.js';
+import { Recorder, assess, ttsUrl, azureReady, VOICES, nativeStress } from './pron.js';
+import { analyzeStress, compareStress } from './stress.js';
 
 // ====================== 작은 도우미 ======================
 
@@ -911,7 +912,7 @@ screens.review = () => {
 
 // ====================== 발음 연습 ======================
 
-const pr = { rec: null, timer: null, audio: null, mineUrl: null };
+const pr = { rec: null, timer: null, audio: null, mineUrl: null, native: null };
 const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';
 const mic = text => `<button class="speak" data-pron="${esc(text)}" title="따라 말하기">🎤</button>`;
 
@@ -983,16 +984,57 @@ function makePronCards(rec) {
   const made = [];
   const words = new Set(weakWords(rec).map(w => w.w.toLowerCase().replace(/[^a-z'-]/g, '')).filter(w => w.length > 1));
   for (const t of rec.tips?.focus_words || []) words.add(t.toLowerCase().replace(/[^a-z'-]/g, ''));
+  const stressOf = {};
+  for (const x of rec.stress?.words || []) if (!x.ok && !x.flat) {
+    const k = x.w.toLowerCase().replace(/[^a-z'-]/g, '');
+    words.add(k);
+    stressOf[k] = `강세: ${x.syl.map((g, i) => (i === x.n ? String(g).toUpperCase() : String(g).toLowerCase())).join('·')}`;
+  }
   for (const word of words) {
     if (!word) continue;
     const tip = rec.tips?.tips?.find(t => t.target.toLowerCase().replace(/[^a-z'-]/g, '') === word);
-    const back = tip ? `${tip.problem} → ${tip.fix}` : '천천히 또박또박 다시 말해 보세요.';
+    const back = [stressOf[word], tip ? `${tip.problem} → ${tip.fix}` : ''].filter(Boolean).join(' / ') || '천천히 또박또박 다시 말해 보세요.';
     const old = state.db.cards.find(c => !c.deleted && c.type === 'pron' && c.front.toLowerCase() === word);
     if (old) { old.srs = pullForward(old.srs); old.back = back; old.ctx = rec.text; old.updatedAt = nowIso(); }
     else made.push(makeCard({ type: 'pron', front: word, back, ctx: rec.text, source: { type: 'pron', pronId: rec.id } }));
   }
   save(); updateBadge();
   return made.length;
+}
+
+// ---------- 강세 표시 ----------
+const sylHtml = (syl, idx) => syl.map((g, i) => (i === idx ? `<b>${esc(String(g).toUpperCase())}</b>` : esc(String(g).toLowerCase()))).join('·');
+const barH = p => `${Math.round(12 + 88 * Math.max(0, Math.min(1, ((p ?? -1.5) + 1.5) / 3.5)))}%`;
+
+function stressHtml(cmp, tokens) {
+  if (!cmp?.rows.length) return '';
+  const word = r => esc(tokens[r.ri] || r.w);
+  const ws = cmp.rows.filter(r => r.syl);
+  const bad = ws.filter(r => !r.ok);
+  const flat = cmp.flatness != null && cmp.flatness < 0.6;
+  return `<div class="card stress"><h2>강세 — 원어민과 비교</h2>
+    <div class="sbars">${cmp.rows.map(r => `<div class="sb"><div class="bars"><i class="n" style="height:${barH(r.native)}"></i><i class="m" style="height:${r.mine == null ? '0' : barH(r.mine)}"></i></div>
+      <span class="${r.nFocus ? 'f' : ''}">${word(r)}</span></div>`).join('')}</div>
+    <p class="small muted"><i class="lg n"></i>원어민 <i class="lg m"></i>나 · 굵은 단어가 원어민이 힘준 곳이에요.</p>
+    ${flat ? `<div class="notice">강약 차이가 원어민의 ${Math.round(cmp.flatness * 100)}% 정도예요. 굵은 단어는 더 세고 길게, the·a·to 같은 작은 단어는 더 약하고 짧게 말해 보세요.</div>` : ''}
+    ${ws.length ? `<div class="wstress">${ws.map(r => `<div class="row"><span class="grow"><b>${word(r)}</b></span>
+      <span class="small">원어민 ${sylHtml(r.syl, r.nIdx)}</span>
+      <span class="small ${r.ok ? 'okc' : 'badc'}">나 ${r.flat ? '<span class="muted">뚜렷하지 않음</span>' : sylHtml(r.syl, r.mIdx)} ${r.ok ? '✓' : '✗'}</span></div>`).join('')}</div>`
+      : '<p class="small muted">두 음절 이상인 단어는 원어민과 음절이 맞는 경우에만 비교해요.</p>'}
+    ${bad.length ? '' : ws.length ? '<p class="small" style="color:var(--good)">단어 강세는 모두 원어민과 같아요 👍</p>' : ''}
+    <p class="small muted">폰 마이크·주변 소리에 따라 흔들릴 수 있는 참고 그래프예요.</p></div>`;
+}
+
+function stressReport(cmp, tokens) {
+  if (!cmp?.rows.length) return '';
+  const word = r => tokens[r.ri] || r.w;
+  const out = [];
+  const ws = cmp.rows.filter(r => r.syl && !r.ok);
+  if (ws.length) out.push('Word stress differences (stressed syllable in caps):', ...ws.map(r =>
+    `- ${word(r)}: native ${r.syl.map((g, i) => (i === r.nIdx ? String(g).toUpperCase() : g)).join('-')}, learner ${r.flat ? '(no clear stress)' : r.syl.map((g, i) => (i === r.mIdx ? String(g).toUpperCase() : g)).join('-')}`));
+  out.push(`Sentence stress — native emphasized: ${cmp.rows.filter(r => r.nFocus).map(word).join(', ')}; learner emphasized: ${cmp.rows.filter(r => r.mFocus).map(word).join(', ')}.`);
+  if (cmp.flatness != null) out.push(`Learner's strong/weak contrast is about ${Math.round(cmp.flatness * 100)}% of the native speaker's.`);
+  return '\n(Stress measured from loudness/pitch/length; phone audio, so treat as hints.)\n' + out.join('\n');
 }
 
 function openPractice(text, source) {
@@ -1013,6 +1055,7 @@ function openPractice(text, source) {
     <button class="rec" id="prRec" ${azureReady() ? '' : 'disabled'}><span class="dot"></span><span id="prRecTxt">눌러서 녹음 시작</span></button>
     <div class="level" id="prLevel"><i></i></div>
     <div id="prOut"></div>`);
+  pr.native = azureReady() ? nativeStress(text).catch(() => null) : Promise.resolve(null);
   $('#prNative').onclick = () => playNative(text, false);
   $('#prSlow').onclick = () => playNative(text, true);
   $('#prMine').onclick = () => { if (pr.mineUrl) { if (!pr.audio) pr.audio = new Audio(); pr.audio.src = pr.mineUrl; pr.audio.play(); } };
@@ -1062,12 +1105,25 @@ async function finishRecording(text, source) {
     box.innerHTML = `<div class="notice">${esc(err.message || err)}</div>`;
     return;
   } finally { setBusy(-1); }
+  const tokens = text.split(/\s+/).filter(Boolean);
+  let cmp = null;
+  try {
+    const mine = analyzeStress(r.raw, out.pcm, tokens);
+    cmp = compareStress(await pr.native, mine);
+  } catch (e) { console.warn('강세 분석 실패', e); }
   const rec = savePron(r, source);
+  if (cmp) {
+    rec.stress = { flat: cmp.flatness != null ? +cmp.flatness.toFixed(2) : null,
+      words: cmp.rows.filter(x => x.syl).map(x => ({ w: tokens[x.ri] || x.w, syl: x.syl, n: x.nIdx, m: x.mIdx, ok: x.ok, flat: x.flat })),
+      nFocus: cmp.rows.filter(x => x.nFocus).map(x => tokens[x.ri] || x.w), mFocus: cmp.rows.filter(x => x.mFocus).map(x => tokens[x.ri] || x.w) };
+    save();
+  }
   $('#prText').innerHTML = wordsHtml(r);
   box.innerHTML = `${scoreTiles(r.scores)}
     <p class="small muted">초록 잘함 · 주황 아쉬움 · 빨강 틀림 · 회색 빠뜨림 · <b style="color:var(--bad)">‖</b> 끊지 않아도 되는 곳 · <b style="color:var(--warn)">/</b> 쉬면 좋은 곳. 단어를 누르면 자세히 볼 수 있어요.</p>
     ${r.monotone ? '<div class="notice">억양이 조금 평평해요. 중요한 단어를 더 높고 길게 말해 보세요.</div>' : ''}
     <div id="prWord"></div>
+    ${stressHtml(cmp, tokens)}
     <div class="card coach" id="prCoach"><h2>Claude 코치</h2><div class="muted small">결과를 보고 고칠 점을 정리하는 중…</div></div>`;
   $('#prText').onclick = e => {
     const s = e.target.closest('[data-wi]');
@@ -1087,7 +1143,7 @@ async function finishRecording(text, source) {
     return;
   }
   try {
-    const tips = await pronunciationCoach({ text, report: pronReport(r) });
+    const tips = await pronunciationCoach({ text, report: pronReport(r) + stressReport(cmp, tokens) });
     rec.tips = tips; rec.updatedAt = nowIso(); save();
     if (!$('#prCoach')) return;
     $('#prCoach').innerHTML = `<h2>Claude 코치</h2><p>${esc(tips.summary)}</p>

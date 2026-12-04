@@ -1,6 +1,6 @@
 // 서비스 워커: 앱 파일 보관(오프라인에서도 열림) + 다른 앱에서 공유받은 파일 받기
-const SHELL = 'shell-v6';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'store.js', 'srs.js', 'claude.js', 'sync.js', 'pron.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
+const SHELL = 'shell-v7';
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'store.js', 'srs.js', 'claude.js', 'sync.js', 'pron.js', 'stress.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

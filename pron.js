@@ -1,6 +1,7 @@
 // 발음 연습: 마이크 녹음 → Azure 발음 평가, Azure 원어민 목소리
 // Azure Speech 키는 기기마다 설정에 넣는다 (동기화 안 함).
 import { getSettings } from './store.js';
+import { analyzeStress, wavToPcm } from './stress.js';
 
 export class PronError extends Error {
   constructor(message, kind) { super(message); this.kind = kind; }
@@ -53,7 +54,7 @@ export class Recorder {
     await this.ctx?.close().catch(() => {});
     const seconds = (Date.now() - (this.startedAt || Date.now())) / 1000;
     const pcm = downsample(concat(this.chunks), this.rate, 16000);
-    return { wav: encodeWav(pcm, 16000), seconds };
+    return { wav: encodeWav(pcm, 16000), pcm, seconds };
   }
 }
 
@@ -114,7 +115,7 @@ async function azureFetch(url, opts) {
 }
 
 export async function assess(wav, referenceText) {
-  if (window.__mockAzure) return parseResult(await window.__mockAzure(referenceText), referenceText);
+  if (window.__mockAzure) { const j = await window.__mockAzure(referenceText, wav); const r = parseResult(j, referenceText); r.raw = j; return r; }
   const { azKey, azRegion } = getSettings();
   if (!azKey) throw new PronError('설정에서 Azure 음성 키를 먼저 넣어 주세요.', 'nokey');
   const url = `https://${azRegion}.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1?language=en-US&format=detailed`;
@@ -143,7 +144,9 @@ export async function assess(wav, referenceText) {
     throw new PronError(json.RecognitionStatus === 'NoMatch' || json.RecognitionStatus === 'InitialSilenceTimeout'
       ? '말소리가 잘 안 들렸어요. 마이크 가까이에서 다시 말해 주세요.' : `인식 실패 (${json.RecognitionStatus})`, 'nomatch');
   }
-  return parseResult(json, referenceText);
+  const r = parseResult(json, referenceText);
+  r.raw = json; // 강세 분석용 (저장하지 않음)
+  return r;
 }
 
 // Azure 응답 → 앱에서 쓰는 간단한 모양
@@ -220,4 +223,40 @@ export async function ttsUrl(text, slow = false) {
   const url = URL.createObjectURL(await res.blob());
   ttsCache.set(key, url);
   return url;
+}
+
+// ---------------- 원어민 강세 (문장마다 한 번만 분석해서 기억) ----------------
+
+const STRESS_KEY = 'english-study-native-stress-v2';
+function stressCache() { try { return JSON.parse(localStorage.getItem(STRESS_KEY) || '{}'); } catch { return {}; } }
+
+async function ttsWav(text) {
+  const { azKey, azRegion, azVoice } = getSettings();
+  const voice = azVoice || VOICES[0][0];
+  const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US"><voice name="${voice}">${xmlEsc(text)}</voice></speak>`;
+  const res = await azureFetch(`https://${azRegion}.tts.speech.microsoft.com/cognitiveservices/v1`, {
+    method: 'POST',
+    headers: { 'Ocp-Apim-Subscription-Key': azKey, 'Content-Type': 'application/ssml+xml', 'X-Microsoft-OutputFormat': 'riff-16khz-16bit-mono-pcm' },
+    body: ssml,
+  });
+  if (!res.ok) throw new PronError(`Azure 목소리 오류 (${res.status})`, 'api');
+  return res.blob();
+}
+
+export async function nativeStress(text) {
+  const voice = getSettings().azVoice || VOICES[0][0];
+  const key = `${voice}|${text}`;
+  const cache = stressCache();
+  if (cache[key]) return cache[key];
+  const wav = window.__mockNativeWav ? await window.__mockNativeWav(text) : await ttsWav(text);
+  const r = await assess(wav, text);
+  const pcm = await wavToPcm(wav);
+  const result = analyzeStress(r.raw, pcm, text.split(/\s+/).filter(Boolean));
+  if (result) {
+    const keys = Object.keys(cache);
+    if (keys.length > 300) delete cache[keys[0]];
+    cache[key] = result;
+    try { localStorage.setItem(STRESS_KEY, JSON.stringify(cache)); } catch { /* 가득 차면 기억 안 함 */ }
+  }
+  return result;
 }

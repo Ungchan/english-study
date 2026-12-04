@@ -281,7 +281,7 @@ const PRON_SCHEMA = {
 
 export function pronunciationCoach({ text, report }) {
   return callJson({
-    content: [{ type: 'text', text: `The learner read this sentence aloud: "${text}"\n\nAzure pronunciation assessment (0-100 scores; phoneme scores in IPA; ErrorType Mispronunciation/Omission/Insertion; breaks: UnexpectedBreak = paused where natives would not, MissingBreak = no pause where natives would):\n${report}\n\nAs a pronunciation coach for a Korean adult, explain the most important problems. Use typical Korean-speaker issues (r/l, f/p, v/b, th, z/j, vowel length, added vowels after final consonants, syllable-timed rhythm, flat stress, linking) only when the data supports them. Do not invent problems the data does not show. If the scores are high, say so and give at most one polishing tip.` }],
+    content: [{ type: 'text', text: `The learner read this sentence aloud: "${text}"\n\nAzure pronunciation assessment (0-100 scores; phoneme scores in IPA; ErrorType Mispronunciation/Omission/Insertion; breaks: UnexpectedBreak = paused where natives would not, MissingBreak = no pause where natives would):\n${report}\n\nAs a pronunciation coach for a Korean adult, explain the most important problems. Use typical Korean-speaker issues (r/l, f/p, v/b, th, z/j, vowel length, added vowels after final consonants, syllable-timed rhythm, flat stress, linking) only when the data supports them. If word or sentence stress data is given, include a stress/rhythm tip when the difference is clear (e.g. which syllable or word to make louder and longer, which function words to reduce). Do not invent problems the data does not show. If the scores are high, say so and give at most one polishing tip.` }],
     schema: PRON_SCHEMA,
     effort: 'low',
   });

@@ -178,3 +178,16 @@ button.rec.on .dot { background: #fff; animation: blink 1s infinite; }
 .ph.good { border-color: #bfe3cd; } .ph.ok { border-color: #f1c9ab; background: #fdf3ec; } .ph.bad { border-color: #f0b6be; background: #fbe4e7; }
 .coach .tip { border-top: 1px solid var(--line); padding: 8px 0 2px; font-size: .92rem; }
 .coach .tip b { color: var(--accent); }
+.stress .sbars { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: flex-end; margin: 6px 0; }
+.stress .sb { display: flex; flex-direction: column; align-items: center; min-width: 30px; }
+.stress .bars { display: flex; gap: 2px; align-items: flex-end; height: 54px; }
+.stress .bars i { display: block; width: 9px; border-radius: 3px 3px 0 0; }
+.stress i.n, .stress .lg.n { background: #c9c4d6; }
+.stress i.m, .stress .lg.m { background: var(--accent); }
+.stress .sb span { font-size: .78rem; color: var(--muted); margin-top: 3px; }
+.stress .sb span.f { color: var(--text); font-weight: 700; }
+.stress .lg { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 4px 0 6px; vertical-align: -1px; }
+.wstress .row { border-top: 1px solid var(--line); padding: 6px 0; gap: 10px; }
+.wstress b { font-weight: 700; }
+.wstress .small b { color: var(--accent); }
+.okc { color: var(--good); } .badc { color: var(--bad); }
