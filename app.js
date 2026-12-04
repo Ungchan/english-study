@@ -1,4 +1,5 @@
-import { state, load, save, saveNow, replaceAll, uid, nowIso, getSettings, setSettings } from './store.js';
+import { state, load, save, saveNow, replaceAll, uid, nowIso, getSettings, setSettings, touch, hooks } from './store.js';
+import { sync, scheduleSync, syncEnabled, onSyncChange } from './sync.js';
 import { newSrs, grade, isDue, nextLabel, pullForward, dayStart } from './srs.js';
 import { lookupText, lookupPhoto, parseLessonPdf, followUp, chatReply, summarizeNote, ClaudeError } from './claude.js';
 
@@ -136,7 +137,7 @@ function saveLookup(result, input, source) {
   if (source?.type === 'book') {
     const b = state.db.books.find(x => x.id === source.bookId);
     if (b) {
-      b.lastReadAt = nowIso();
+      b.lastReadAt = nowIso(); touch(b);
       const p = parseInt(source.page, 10);
       if (p && (!b.currentPage || p > b.currentPage)) b.currentPage = p;
     }
@@ -187,7 +188,7 @@ function renderResult(entry) {
 }
 
 function showEntry(entry) {
-  entry.seen = true;
+  if (!entry.seen) { entry.seen = true; touch(entry); }
   save();
   openSheet(renderResult(entry));
   bindResult(entry);
@@ -209,7 +210,7 @@ function bindResult(entry) {
     if (rm) {
       const c = state.db.cards.find(x => x.id === rm.dataset.rmcard);
       if (c) { c.deleted = true; c.updatedAt = nowIso(); }
-      entry.cardId = null; save(); updateBadge();
+      entry.cardId = null; touch(entry); save(); updateBadge();
       rm.parentElement.innerHTML = '<span class="chip warn">복습에서 뺐어요</span>';
       return;
     }
@@ -223,7 +224,7 @@ function bindResult(entry) {
       out.insertAdjacentHTML('beforeend', '<div class="spinner"></div>');
       try {
         const a = await followUp({ original: entry.result.text, question: q });
-        entry.followups = [...(entry.followups || []), { q, a }];
+        entry.followups = [...(entry.followups || []), { q, a }]; touch(entry);
         save();
         out.querySelector('.spinner')?.remove();
         out.insertAdjacentHTML('beforeend', `<div class="card small"><b>Q. ${esc(q)}</b><div class="explain">${esc(a)}</div></div>`);
@@ -297,7 +298,7 @@ async function runPhoto({ base64, mediaType, source, show = true }) {
 function saveLookupPageOnly(src) {
   const b = state.db.books.find(x => x.id === src.bookId);
   if (!b) return;
-  b.lastReadAt = nowIso();
+  b.lastReadAt = nowIso(); touch(b);
   const p = parseInt(src.page, 10);
   if (p && (!b.currentPage || p > b.currentPage)) b.currentPage = p;
   save();
@@ -686,7 +687,7 @@ function showNote(n) {
     if (add) {
       const k = n.expressions[+add.dataset.nadd];
       const c = makeCard({ type: 'word', front: k.en, back: k.ko, ctx: k.note || n.title, source: { type: 'note', noteId: n.id } });
-      n.cardIds.push(c.id);
+      n.cardIds.push(c.id); touch(n);
       save(); updateBadge();
       add.outerHTML = '<span class="chip good">복습 중</span>';
       return;
@@ -695,6 +696,7 @@ function showNote(n) {
       if (!confirm('이 노트와 노트에서 만든 복습 카드를 지울까요?')) return;
       for (const c of state.db.cards) if (c.source?.noteId === n.id) { c.deleted = true; c.updatedAt = nowIso(); }
       state.db.notes = state.db.notes.filter(x => x.id !== n.id);
+      state.db.deleted[n.id] = nowIso();
       save(); updateBadge(); closeSheet(); rerender();
     }
   };
@@ -765,7 +767,7 @@ screens.book = () => {
   $('#bkPage').onclick = () => {
     const p = prompt('지금 몇 쪽까지 읽었나요?', book.currentPage || '');
     const n = parseInt(p, 10);
-    if (n) { book.currentPage = n; book.lastReadAt = nowIso(); save(); rerender(); }
+    if (n) { book.currentPage = n; book.lastReadAt = nowIso(); touch(book); save(); rerender(); }
   };
   $('#bkMode').onclick = e => {
     const b = e.target.closest('[data-mode]');
@@ -990,8 +992,20 @@ screens.settings = () => {
       <button class="primary full" id="stSave" style="margin-top:12px">저장</button>
     </div>
     <div class="card">
+      <h2>기기 간 동기화 (GitHub)</h2>
+      <p class="small muted">폰·태블릿·노트북의 기록을 비공개 저장소 <b>${esc(s.ghRepo)}</b>에 모아요.
+        토큰은 이 기기에만 저장돼요. <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">토큰 만들기</a></p>
+      <label>GitHub 토큰</label>
+      <input type="password" id="stGh" value="${esc(s.ghToken)}" placeholder="github_pat_..." autocomplete="off">
+      <label>저장소</label>
+      <input type="text" id="stRepo" value="${esc(s.ghRepo)}">
+      <div class="row" style="margin-top:12px"><button class="primary" id="stGhSave">저장하고 동기화</button>
+        <span class="small muted grow" id="stSyncState">${s.lastSyncError ? `<span style="color:var(--bad)">${esc(s.lastSyncError)}</span>`
+          : s.lastSyncAt ? `마지막 동기화 ${fmtDate(s.lastSyncAt)}` : '아직 동기화 안 함'}</span></div>
+    </div>
+    <div class="card">
       <h2>백업</h2>
-      <p class="small muted">OneDrive 자동 동기화는 다음 단계에서 붙여요. 그전까지는 백업 파일로 옮길 수 있어요.</p>
+      <p class="small muted">동기화와 별개로, 기록 전체를 파일로 받아 둘 수 있어요.</p>
       <div class="row"><button id="stExport">⬇️ 백업 받기</button><button id="stImport">⬆️ 백업 불러오기</button></div>
       <p class="small muted">레슨 ${state.db.lessons.length} · 기록 ${state.db.lookups.length} · 카드 ${state.db.cards.filter(c => !c.deleted).length} · 책 ${state.db.books.length}</p>
     </div>`;
@@ -999,6 +1013,13 @@ screens.settings = () => {
     setSettings({ apiKey: $('#stKey').value.trim(), model: $('#stModel').value });
     toast('저장했어요');
     drainQueue();
+  };
+  $('#stGhSave').onclick = async () => {
+    setSettings({ ghToken: $('#stGh').value.trim(), ghRepo: $('#stRepo').value.trim() || 'Ungchan/english-study-data', lastSyncError: '' });
+    $('#stSyncState').textContent = '동기화하는 중…';
+    const ok = await sync();
+    if (ok) toast('동기화했어요');
+    if (location.hash === '#settings') rerender();
   };
   $('#stExport').onclick = () => {
     const blob = new Blob([JSON.stringify(state.db, null, 1)], { type: 'application/json' });
@@ -1100,8 +1121,26 @@ async function takeShared() {
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
-  // 다른 기기에서 바뀐 내용 대비: 앱으로 돌아올 때 배지 갱신
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { updateBadge(); drainQueue(); } });
+  // 동기화: 저장하면 20초 뒤 올리고, 앱을 열거나 돌아올 때 받아 온다.
+  hooks.afterSave = () => scheduleSync();
+  onSyncChange(st => {
+    const el = $('#syncstate');
+    el.hidden = st.state === 'ok';
+    el.textContent = st.state === 'running' ? '동기화 중' : '동기화 실패';
+    el.title = st.message || '';
+    el.className = st.state === 'error' ? 'err' : '';
+    if (st.state === 'ok' && st.changedLocal) {
+      updateBadge();
+      // 복습 중이나 입력 중에는 화면을 갈아엎지 않는다
+      const name = (location.hash || '#home').slice(1);
+      if (!['review', 'ask', 'settings'].includes(name) && $('#sheet').hidden) rerender();
+    }
+  });
+  if (syncEnabled()) sync();
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { updateBadge(); drainQueue(); sync(); }
+    else sync(); // 앱을 내릴 때 바로 올리기
+  });
 })();
 
 // 테스트용 노출

@@ -43,6 +43,7 @@ export function emptyDb() {
     queue: [],     // 인터넷이 안 될 때 등 아직 처리 못 한 요청
     notes: [],     // 대화를 정리한 질문 노트
     chat: null,    // 지금 진행 중인 대화 { startedAt, messages: [{role, content}] }
+    deleted: {},   // 지운 기록 { id: 지운 시각 } — 다른 기기에서 되살아나지 않게
   };
 }
 
@@ -54,10 +55,19 @@ export async function load() {
   return state.db;
 }
 
+// 저장 뒤에 할 일(동기화 예약)을 app.js에서 끼워 넣는다.
+export const hooks = { afterSave: null };
+
 let saveTimer = null;
 export function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => idbSet(KEY, state.db), 150);
+  saveTimer = setTimeout(async () => { await idbSet(KEY, state.db); hooks.afterSave?.(); }, 150);
+}
+
+// 고친 기록에 시각을 찍는다 (동기화 때 최신 것을 고르는 기준)
+export function touch(obj) {
+  if (obj) obj.updatedAt = new Date().toISOString();
+  return obj;
 }
 
 export async function saveNow() {
@@ -85,6 +95,10 @@ const DEFAULT_SETTINGS = {
   model: 'claude-opus-5-5',
   activeBookId: null,
   bookMode: 'now', // now = 바로 보기, later = 나중에 보기
+  ghToken: '',
+  ghRepo: 'Ungchan/english-study-data',
+  lastSyncAt: null,
+  lastSyncError: '',
 };
 
 export function getSettings() {
