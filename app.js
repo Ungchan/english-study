@@ -520,7 +520,10 @@ screens.ask = () => {
       <label>어디서 나왔나요?</label>
       <div class="seg" id="askSrc">${['other', 'textbook', 'paper', 'hailey'].map(k =>
         `<button data-src="${k}" class="${askSource === k ? 'on' : ''}">${SOURCE_LABEL[k]}</button>`).join('')}</div>
-      <button class="primary full" id="askGo" style="margin-top:12px">해석하기</button>
+      <div class="row" style="margin-top:12px">
+        <button id="askPaste">📋 붙여넣고 해석</button>
+        <button class="primary grow" id="askGo">해석하기</button>
+      </div>
     </div>
     <div class="bigbtns">
       <button class="bigbtn" id="askMic"><span>🎤</span><em>누르고 말하기</em></button>
@@ -544,6 +547,17 @@ screens.ask = () => {
     if (!t) return toast('단어나 문장을 입력해 주세요');
     runText({ text: t, kind: 'text', source: { type: askSource } });
     $('#askText').value = '';
+  };
+  $('#askPaste').onclick = async () => {
+    try {
+      const t = (await navigator.clipboard.readText()).trim();
+      if (!t) return toast('복사한 글이 없어요');
+      $('#askText').value = t;
+      runText({ text: t, kind: 'text', source: { type: askSource } });
+      $('#askText').value = '';
+    } catch {
+      toast('붙여넣기 권한이 없어요. 입력칸에 직접 붙여넣어 주세요.');
+    }
   };
   bindHoldToTalk($('#askMic'), text => confirmSpoken(text, { type: askSource }));
   $('#askCam').onclick = () => pickPhoto('ask');
