@@ -100,14 +100,28 @@ async function callJson({ content, schema, effort = 'low', system = SYSTEM }) {
   // 테스트용: window.__mockClaude가 있으면 실제 API 대신 사용
   if (window.__mockClaude) return window.__mockClaude({ content, schema });
 
-  const { model } = getSettings();
-  const params = {
-    model,
+  const response = await request({
     max_tokens: 16000,
     system,
     messages: [{ role: 'user', content }],
     output_config: { effort, format: { type: 'json_schema', schema } },
-  };
+  });
+  const text = textOf(response);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new ClaudeError('답을 읽지 못했어요. 다시 시도해 주세요.', 'parse');
+  }
+}
+
+function textOf(response) {
+  return response.content.filter(b => b.type === 'text').map(b => b.text).join('');
+}
+
+// 모든 호출의 공통 부분: 모델 선택, 거절 시 대체 모델, 오류 메시지
+async function request(body) {
+  const { model } = getSettings();
+  const params = { model, ...body };
   let response;
   try {
     const c = client();
@@ -127,12 +141,7 @@ async function callJson({ content, schema, effort = 'low', system = SYSTEM }) {
   }
   if (response.stop_reason === 'refusal') throw new ClaudeError('Claude가 이 요청에 답하지 못했어요.', 'refusal');
   if (response.stop_reason === 'max_tokens') throw new ClaudeError('답이 너무 길어서 잘렸어요. 범위를 줄여 다시 해 주세요.', 'max_tokens');
-  const text = response.content.filter(b => b.type === 'text').map(b => b.text).join('');
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new ClaudeError('답을 읽지 못했어요. 다시 시도해 주세요.', 'parse');
-  }
+  return response;
 }
 
 function patternList(lessons) {
@@ -157,15 +166,66 @@ export function lookupText({ text, context = '', lessons = [] }) {
 // 이어서 묻기 ("더 쉽게", "예문 더" 등) — 자유 형식 답
 export async function followUp({ original, question }) {
   if (window.__mockClaude) return window.__mockClaude({ followUp: true, question });
-  const { model } = getSettings();
-  const c = client();
-  const r = await c.messages.create({
-    model, max_tokens: 4000, system: SYSTEM,
+  const r = await request({
+    max_tokens: 4000, system: SYSTEM,
     output_config: { effort: 'low' },
     messages: [{ role: 'user', content: `Earlier I asked about:\n"""${original}"""\n\nFollow-up question: ${question}\n\nAnswer in Korean, short, plain text (no markdown headings).` }],
   });
-  if (r.stop_reason === 'refusal') throw new ClaudeError('Claude가 이 요청에 답하지 못했어요.', 'refusal');
-  return r.content.filter(b => b.type === 'text').map(b => b.text).join('');
+  return textOf(r);
+}
+
+// 자유 대화 (단어 활용·예문 질문 등)
+const CHAT_SYSTEM = SYSTEM + `
+In this mode the learner chats freely about English usage: how to use a word, which expression sounds natural, checking their own sentences, nuance differences.
+Reply in Korean with English examples. Keep each reply short enough to read on a phone (about 3-10 lines).
+When the learner writes an English sentence, point out unnatural parts and give a natural version.
+Use plain text with simple "• " bullets; no markdown headings or tables.`;
+
+export async function chatReply({ messages }) {
+  if (window.__mockClaude) return window.__mockClaude({ chat: true, messages });
+  const r = await request({
+    max_tokens: 8000, system: CHAT_SYSTEM,
+    output_config: { effort: 'low' },
+    messages,
+  });
+  return textOf(r);
+}
+
+// 대화(앱 안 대화 또는 다른 챗봇에서 복사한 대화)를 공부 노트로 정리
+const NOTE_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  required: ['title', 'core', 'points', 'expressions', 'examples', 'corrections', 'quiz'],
+  properties: {
+    title: { type: 'string', description: 'Short note title: the main English word/expression/topic, e.g. "used to vs be used to".' },
+    core: { type: 'string', description: 'Korean, 1-2 lines: the single most important takeaway.' },
+    points: { type: 'array', items: { type: 'string' }, description: 'Korean, 2-6 short points on usage, nuance, grammar, collocations. No filler.' },
+    expressions: {
+      type: 'array', description: 'Words/expressions worth memorizing that came up (max 8). Skip very basic words.',
+      items: { type: 'object', additionalProperties: false, required: ['en', 'ko', 'note'],
+        properties: { en: { type: 'string' }, ko: { type: 'string' }, note: { type: 'string', description: 'Korean, very short usage hint; empty if none' } } },
+    },
+    examples: {
+      type: 'array', description: 'The best 3-6 example sentences from the conversation (keep the originals; add one only if there are none).',
+      items: { type: 'object', additionalProperties: false, required: ['en', 'ko'], properties: { en: { type: 'string' }, ko: { type: 'string' } } },
+    },
+    corrections: {
+      type: 'array', description: "The learner's own English that was corrected. Empty if none.",
+      items: { type: 'object', additionalProperties: false, required: ['wrong', 'right', 'why'],
+        properties: { wrong: { type: 'string' }, right: { type: 'string' }, why: { type: 'string', description: 'Korean, one line' } } },
+    },
+    quiz: {
+      type: 'array', description: '2-5 recall prompts for spaced review: a Korean sentence/situation the learner should say in English using what was learned.',
+      items: { type: 'object', additionalProperties: false, required: ['ko', 'en'], properties: { ko: { type: 'string' }, en: { type: 'string', description: 'Model English answer' } } },
+    },
+  },
+};
+
+export function summarizeNote({ transcript }) {
+  return callJson({
+    content: [{ type: 'text', text: `Below is a conversation in which the learner asked about English usage (it may be copied from another chatbot app, with messy formatting). Turn it into a compact study note for later review. Only use what is in the conversation; do not add unrelated material.\n\n"""\n${transcript}\n"""` }],
+    schema: NOTE_SCHEMA,
+    effort: 'medium',
+  });
 }
 
 // 원서·교재 사진

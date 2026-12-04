@@ -129,6 +129,16 @@ label { display: block; font-size: .85rem; color: var(--muted); margin: 10px 0 4
   background: #2b2735; color: #fff; padding: 10px 16px; border-radius: 99px; font-size: .9rem; max-width: 90vw; }
 
 .sentences li { cursor: default; }
+
+/* 대화 */
+#chatLog { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.bubble { max-width: 88%; padding: 10px 13px; border-radius: 16px; white-space: pre-wrap; line-height: 1.55; }
+.bubble.me { align-self: flex-end; background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
+.bubble.ai { align-self: flex-start; background: var(--card); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+.chatbar { position: sticky; bottom: calc(var(--tabs-h) + env(safe-area-inset-bottom)); background: var(--bg);
+  padding: 8px 0; display: flex; flex-direction: column; gap: 8px; }
+.chatbar textarea { min-height: 56px; }
+.seg { flex-wrap: wrap; }
 .quiz-opt { margin: 4px 4px 0 0; }
 .quiz-opt.right { background: #e3f4ea; border-color: var(--good); }
 .quiz-opt.wrong { background: #fbe4e7; border-color: var(--bad); }

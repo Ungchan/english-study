@@ -41,6 +41,8 @@ export function emptyDb() {
     lessons: [],   // 헤일리 인앤아웃 클럽 레슨
     books: [],     // 원서
     queue: [],     // 인터넷이 안 될 때 등 아직 처리 못 한 요청
+    notes: [],     // 대화를 정리한 질문 노트
+    chat: null,    // 지금 진행 중인 대화 { startedAt, messages: [{role, content}] }
   };
 }
 

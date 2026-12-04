@@ -1,6 +1,6 @@
 import { state, load, save, saveNow, replaceAll, uid, nowIso, getSettings, setSettings } from './store.js';
 import { newSrs, grade, isDue, nextLabel, pullForward, dayStart } from './srs.js';
-import { lookupText, lookupPhoto, parseLessonPdf, followUp, ClaudeError } from './claude.js';
+import { lookupText, lookupPhoto, parseLessonPdf, followUp, chatReply, summarizeNote, ClaudeError } from './claude.js';
 
 // ====================== 작은 도우미 ======================
 
@@ -35,7 +35,7 @@ function daysSince(iso) {
   return Math.round((dayStart() - dayStart(new Date(iso))) / 86400000);
 }
 
-const SOURCE_LABEL = { hailey: '헤일리', book: '원서', textbook: '교재', paper: '논문', other: '기타' };
+const SOURCE_LABEL = { hailey: '헤일리', book: '원서', textbook: '교재', paper: '논문', other: '기타', note: '질문 노트' };
 
 function sourceText(src) {
   if (!src) return '';
@@ -44,6 +44,10 @@ function sourceText(src) {
     return `${b ? b.title : '원서'}${src.page ? ' p.' + src.page : ''}`;
   }
   if (src.type === 'hailey') return `헤일리 Lesson ${src.lessonNo}`;
+  if (src.type === 'note') {
+    const n = state.db.notes.find(x => x.id === src.noteId);
+    return n ? `📝 ${n.title}` : '질문 노트';
+  }
   return SOURCE_LABEL[src.type] || '';
 }
 
@@ -364,7 +368,7 @@ $('#galleryInput').addEventListener('change', onPhotoChosen);
 
 // ---------- 음성 입력 (누르고 있는 동안 녹음) ----------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-function bindHoldToTalk(btn, onText) {
+function bindHoldToTalk(btn, onText, lang = 'en-US') {
   if (!SR) {
     btn.addEventListener('click', () => toast('이 브라우저는 음성 인식을 지원하지 않아요. 크롬을 써 주세요.'));
     return;
@@ -375,7 +379,7 @@ function bindHoldToTalk(btn, onText) {
     if (active) return;
     active = true; finalText = '';
     rec = new SR();
-    rec.lang = 'en-US';
+    rec.lang = lang;
     rec.interimResults = true;
     rec.continuous = true;
     rec.onresult = ev => {
@@ -446,7 +450,13 @@ screens.home = () => {
   const book = state.db.books.find(b => b.id === getSettings().activeBookId);
   const unseen = state.db.lookups.filter(l => !l.seen).length;
   const streak = reviewStreak();
-  const recent = state.db.lookups.slice(0, 5);
+  const recent = [
+    ...state.db.lookups.slice(0, 5).map(l => ({ at: l.createdAt, html: `<li data-open="${l.id}">
+      <div class="en">${esc(l.result.text.slice(0, 80))}</div>
+      <div class="small muted">${esc(l.result.headline)} · ${esc(sourceText(l.source))}</div></li>` })),
+    ...state.db.notes.slice(0, 5).map(n => ({ at: n.createdAt, html: `<li data-opennote="${n.id}">
+      <div class="en">📝 ${esc(n.title)}</div><div class="small muted">${esc(n.core)}</div></li>` })),
+  ].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 5);
   const pct = book?.totalPages ? Math.min(100, Math.round((book.currentPage || 0) / book.totalPages * 100)) : null;
   const ds = book ? daysSince(book.lastReadAt) : null;
 
@@ -474,9 +484,7 @@ screens.home = () => {
     </div>
     <div class="card">
       <h2>최근 찾아본 것</h2>
-      ${recent.length ? `<ul class="list">${recent.map(l => `<li data-open="${l.id}">
-        <div class="en">${esc(l.result.text.slice(0, 80))}</div>
-        <div class="small muted">${esc(l.result.headline)} · ${esc(sourceText(l.source))}</div></li>`).join('')}</ul>`
+      ${recent.length ? `<ul class="list">${recent.map(r => r.html).join('')}</ul>`
         : '<div class="muted">검색이나 원서 탭에서 물어보면 여기에 쌓여요.</div>'}
     </div>
     ${!getSettings().apiKey ? `<a class="card btn primary" href="#settings" style="display:block">⚙️ 먼저 설정에서 Claude API 키를 넣어 주세요</a>` : ''}
@@ -486,9 +494,26 @@ screens.home = () => {
 };
 
 let askSource = 'other';
+let askMode = 'lookup'; // lookup = 한 번에 해석, chat = 대화하기, import = 챗봇 대화 가져오기
+let importDraft = '';
+
+function askModeBar() {
+  return `<div class="row" style="justify-content:center;margin-bottom:12px"><div class="seg" id="askMode">
+    ${[['lookup', '해석'], ['chat', '대화하기'], ['import', '대화 가져오기']].map(([k, t]) =>
+      `<button data-mode="${k}" class="${askMode === k ? 'on' : ''}">${t}</button>`).join('')}</div></div>`;
+}
+function bindAskMode() {
+  $('#askMode').onclick = e => {
+    const b = e.target.closest('[data-mode]');
+    if (b) { askMode = b.dataset.mode; rerender(); }
+  };
+}
+
 screens.ask = () => {
+  if (askMode === 'chat') return screens.chat();
+  if (askMode === 'import') return screens.importChat();
   const recent = state.db.lookups.filter(l => l.source?.type !== 'book').slice(0, 15);
-  view.innerHTML = `
+  view.innerHTML = askModeBar() + `
     <div class="card">
       <textarea id="askText" placeholder="단어나 문장을 입력하세요 (붙여넣기 가능)"></textarea>
       <label>어디서 나왔나요?</label>
@@ -521,7 +546,159 @@ screens.ask = () => {
   };
   bindHoldToTalk($('#askMic'), text => confirmSpoken(text, { type: askSource }));
   $('#askCam').onclick = () => pickPhoto('ask');
+  bindAskMode();
 };
+
+// ---------- 대화하기 ----------
+function bubble(m) {
+  const mine = m.role === 'user';
+  return `<div class="bubble ${mine ? 'me' : 'ai'}">${esc(m.content)}</div>`;
+}
+
+screens.chat = () => {
+  const chat = state.db.chat;
+  const msgs = chat?.messages || [];
+  view.innerHTML = askModeBar() + `
+    <div id="chatLog">${msgs.length ? msgs.map(bubble).join('')
+      : `<div class="card muted small">단어 활용, 자연스러운 표현, 내가 쓴 문장 고치기 등을 편하게 물어보세요.<br>
+        다 물어본 뒤 <b>📝 정리해서 저장</b>을 누르면 핵심·예문·고친 문장·복습 문제로 정리돼요.</div>`}</div>
+    <div class="chatbar">
+      <textarea id="chatInput" rows="2" placeholder="예: 'look forward to' 뒤에 동사원형 써도 돼?"></textarea>
+      <div class="row">
+        <button class="bigbtn" id="chatMic" style="padding:8px 12px;flex-direction:row;border-radius:12px"><span style="font-size:1.1rem">🎤</span><em>누르고 말하기</em></button>
+        <span class="grow"></span>
+        <button class="primary" id="chatSend">보내기</button>
+      </div>
+      ${msgs.length ? `<div class="row"><button class="full primary" id="chatSave">📝 정리해서 저장</button></div>
+        <div class="row" style="justify-content:flex-end"><button class="ghost small" id="chatNew">저장 안 하고 새 대화</button></div>` : ''}
+    </div>`;
+  bindAskMode();
+  const log = $('#chatLog');
+  log.lastElementChild?.scrollIntoView({ block: 'end' });
+
+  const send = async text => {
+    if (!text) return;
+    if (!state.db.chat) state.db.chat = { startedAt: nowIso(), messages: [] };
+    state.db.chat.messages.push({ role: 'user', content: text });
+    save();
+    rerender();
+    $('#chatLog').insertAdjacentHTML('beforeend', '<div class="spinner"></div>');
+    $('#chatLog .spinner').scrollIntoView({ block: 'end' });
+    setBusy(1);
+    try {
+      const reply = await chatReply({ messages: state.db.chat.messages });
+      state.db.chat.messages.push({ role: 'assistant', content: reply });
+      save();
+    } catch (err) {
+      state.db.chat.messages.pop(); // 실패한 질문은 다시 보낼 수 있게 입력칸으로 되돌림
+      save();
+      toast(err.message || String(err), 4000);
+      if (location.hash === '#ask' && askMode === 'chat') { rerender(); $('#chatInput').value = text; }
+      return;
+    } finally { setBusy(-1); }
+    if (location.hash === '#ask' && askMode === 'chat') rerender();
+  };
+  $('#chatSend').onclick = () => { const t = $('#chatInput').value.trim(); $('#chatInput').value = ''; send(t); };
+  bindHoldToTalk($('#chatMic'), text => { const box = $('#chatInput'); box.value = (box.value ? box.value + ' ' : '') + text; box.focus(); }, 'ko-KR');
+  $('#chatSave')?.addEventListener('click', async () => {
+    const transcript = state.db.chat.messages.map(m => `${m.role === 'user' ? '나' : 'Claude'}: ${m.content}`).join('\n\n');
+    const note = await makeNote(transcript, 'chat');
+    if (note) { state.db.chat = null; save(); rerender(); }
+  });
+  $('#chatNew')?.addEventListener('click', () => {
+    if (!confirm('지금 대화를 저장하지 않고 지울까요?')) return;
+    state.db.chat = null; save(); rerender();
+  });
+};
+
+// ---------- 다른 챗봇 대화 가져오기 ----------
+screens.importChat = () => {
+  view.innerHTML = askModeBar() + `
+    <div class="card">
+      <h2>챗봇 대화 가져오기</h2>
+      <p class="small muted">Claude 앱 등에서 물어본 대화를 복사해 붙여넣으세요. 답 하나만 복사해도 돼요.
+        Claude 앱에서 답을 길게 눌러 <b>공유 → 영어 공부</b>로 보내도 여기로 들어와요.</p>
+      <textarea id="impText" style="min-height:200px" placeholder="여기에 붙여넣기">${esc(importDraft)}</textarea>
+      <button class="primary full" id="impGo" style="margin-top:10px">📝 정리해서 저장</button>
+    </div>`;
+  bindAskMode();
+  $('#impText').oninput = e => { importDraft = e.target.value; };
+  $('#impGo').onclick = async () => {
+    const t = $('#impText').value.trim();
+    if (t.length < 10) return toast('대화를 붙여넣어 주세요');
+    const note = await makeNote(t, 'import');
+    if (note) { importDraft = ''; rerender(); }
+  };
+};
+
+// ====================== 질문 노트 ======================
+
+async function makeNote(transcript, kind) {
+  setBusy(1);
+  openSheet('<div class="spinner"></div><p class="center muted">공부 노트로 정리하는 중…</p>');
+  try {
+    const r = await summarizeNote({ transcript });
+    const note = { id: uid(), createdAt: nowIso(), kind, transcript, ...r, cardIds: [] };
+    // 복습 문제(한→영 말하기)는 바로 복습에 넣는다. 표현은 노트에서 골라 넣는다.
+    for (const q of r.quiz) {
+      const c = makeCard({ type: 'recall', front: q.ko, back: q.en, ctx: r.title, source: { type: 'note', noteId: note.id } });
+      note.cardIds.push(c.id);
+    }
+    state.db.notes.unshift(note);
+    save(); updateBadge();
+    showNote(note);
+    return note;
+  } catch (err) {
+    closeSheet();
+    toast(err.message || String(err), 4000);
+    return null;
+  } finally { setBusy(-1); }
+}
+
+function renderNote(n) {
+  const added = new Set(state.db.cards.filter(c => !c.deleted && c.source?.noteId === n.id).map(c => c.front));
+  return `<div class="result" data-note="${n.id}">
+    <div class="row small muted"><span class="chip">${n.kind === 'import' ? '가져온 대화' : '앱 대화'}</span><span>${fmtDate(n.createdAt)}</span></div>
+    <div class="src">📝 ${esc(n.title)}</div>
+    <div class="headline">${esc(n.core)}</div>
+    ${n.points.length ? `<div class="explain">${n.points.map(p => '• ' + esc(p)).join('\n')}</div>` : ''}
+    ${n.expressions.length ? `<h3>외워 둘 표현</h3>${n.expressions.map((k, i) => `
+      <div class="item"><div class="grow"><b>${esc(k.en)}</b> ${spk(k.en)} — ${esc(k.ko)}
+      ${k.note ? `<div class="small muted">${esc(k.note)}</div>` : ''}</div>
+      ${added.has(k.en) ? '<span class="chip good">복습 중</span>' : `<button class="tiny" data-nadd="${i}">+ 복습</button>`}</div>`).join('')}` : ''}
+    ${n.examples.length ? `<h3>예문</h3>${n.examples.map(x => `
+      <div class="item"><div class="grow">${esc(x.en)} ${spk(x.en)}<div class="small muted">${esc(x.ko)}</div></div></div>`).join('')}` : ''}
+    ${n.corrections.length ? `<h3>고친 문장</h3>${n.corrections.map(x => `
+      <div class="item"><div class="grow"><s class="muted">${esc(x.wrong)}</s><br><b>${esc(x.right)}</b> ${spk(x.right)}
+      <div class="small muted">${esc(x.why)}</div></div></div>`).join('')}` : ''}
+    ${n.quiz.length ? `<h3>복습 문제 (한국어 보고 영어로)</h3>${n.quiz.map(q => `
+      <div class="item"><div class="grow">${esc(q.ko)}<div class="small muted">${esc(q.en)}</div></div></div>`).join('')}
+      <div class="small"><span class="chip good">복습에 ${n.quiz.length}문제 들어갔어요</span></div>` : ''}
+    <details style="margin-top:12px"><summary class="muted small">원래 대화 보기</summary><div class="explain small">${esc(n.transcript)}</div></details>
+    <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="tiny" data-ndel>노트 삭제</button></div>
+  </div>`;
+}
+
+function showNote(n) {
+  openSheet(renderNote(n));
+  $('#sheetBody').onclick = e => {
+    const add = e.target.closest('[data-nadd]');
+    if (add) {
+      const k = n.expressions[+add.dataset.nadd];
+      const c = makeCard({ type: 'word', front: k.en, back: k.ko, ctx: k.note || n.title, source: { type: 'note', noteId: n.id } });
+      n.cardIds.push(c.id);
+      save(); updateBadge();
+      add.outerHTML = '<span class="chip good">복습 중</span>';
+      return;
+    }
+    if (e.target.closest('[data-ndel]')) {
+      if (!confirm('이 노트와 노트에서 만든 복습 카드를 지울까요?')) return;
+      for (const c of state.db.cards) if (c.source?.noteId === n.id) { c.deleted = true; c.updatedAt = nowIso(); }
+      state.db.notes = state.db.notes.filter(x => x.id !== n.id);
+      save(); updateBadge(); closeSheet(); rerender();
+    }
+  };
+}
 
 screens.book = () => {
   const s = getSettings();
@@ -628,14 +805,14 @@ screens.review = () => {
     return;
   }
   const card = state.db.cards.find(c => c.id === id);
-  const enFront = card.type !== 'hailey';
+  const enFront = card.type !== 'hailey' && card.type !== 'recall';
   const english = enFront ? card.front : card.back;
   view.innerHTML = `
     <div class="row small muted" style="margin-bottom:8px"><span class="grow">남은 카드 ${session.queue.length}</span>
       <span class="chip">${esc(sourceText(card.source) || '기타')}</span></div>
     <div class="card flash" id="flash">
       <div class="front">${esc(card.front)} ${enFront ? spk(card.front) : ''}</div>
-      ${card.type === 'hailey' ? `<div class="ctx">영어로 말해 보세요</div>` : ''}
+      ${!enFront ? `<div class="ctx">영어로 말해 보세요${card.type === 'recall' && card.ctx ? ` · ${esc(card.ctx)}` : ''}</div>` : ''}
       ${card.type === 'word' && card.ctx ? `<div class="ctx">${esc(card.ctx)}</div>` : ''}
       <div class="back hidden" id="back">${esc(card.back)} ${!enFront ? spk(card.back) : ''}
         ${card.type === 'sentence' && card.ctx && card.ctx !== card.back ? `<div class="ctx">${esc(card.ctx)}</div>` : ''}</div>
@@ -645,7 +822,12 @@ screens.review = () => {
       ${[['again', '다시'], ['hard', '헷갈려요'], ['good', '알아요'], ['easy', '쉬워요']].map(([k, t]) =>
         `<button class="${k}" data-grade="${k}">${t}<small>${nextLabel(card.srs, k)}</small></button>`).join('')}
     </div>
-    ${card.lookupId ? `<button class="ghost full" id="openSrc" style="margin-top:8px">처음 찾아본 해석 보기</button>` : ''}`;
+    ${card.lookupId ? `<button class="ghost full" id="openSrc" style="margin-top:8px">처음 찾아본 해석 보기</button>` : ''}
+    ${card.source?.noteId ? `<button class="ghost full" id="openNote" style="margin-top:8px">질문 노트 보기</button>` : ''}`;
+  $('#openNote')?.addEventListener('click', () => {
+    const n = state.db.notes.find(x => x.id === card.source.noteId);
+    if (n) showNote(n);
+  });
   $('#reveal').onclick = () => {
     $('#back').classList.remove('hidden');
     $('#reveal').classList.add('hidden');
@@ -673,7 +855,7 @@ screens.review = () => {
 screens.more = () => {
   view.innerHTML = `
     <a class="card btn" href="#lessons" style="display:flex;justify-content:flex-start">💜 헤일리 레슨 (${state.db.lessons.length})</a>
-    <a class="card btn" href="#library" style="display:flex;justify-content:flex-start">🗂️ 저장함 (${state.db.lookups.length})</a>
+    <a class="card btn" href="#library" style="display:flex;justify-content:flex-start">🗂️ 저장함 (찾아본 것 ${state.db.lookups.length} · 질문 노트 ${state.db.notes.length})</a>
     <a class="card btn" href="#cards" style="display:flex;justify-content:flex-start">🃏 복습 카드 (${state.db.cards.filter(c => !c.deleted).length})</a>
     <a class="card btn" href="#settings" style="display:flex;justify-content:flex-start">⚙️ 설정·백업</a>`;
 };
@@ -749,16 +931,21 @@ let libFilter = { q: '', src: 'all' };
 screens.library = () => {
   view.innerHTML = `
     <input type="text" id="libQ" placeholder="저장한 단어·문장 찾기" value="${esc(libFilter.q)}">
-    <div class="seg" id="libSrc" style="margin:10px 0">${['all', 'book', 'hailey', 'textbook', 'paper', 'other'].map(k =>
+    <div class="seg" id="libSrc" style="margin:10px 0;flex-wrap:wrap">${['all', 'note', 'book', 'hailey', 'textbook', 'paper', 'other'].map(k =>
       `<button data-src="${k}" class="${libFilter.src === k ? 'on' : ''}">${k === 'all' ? '전체' : SOURCE_LABEL[k]}</button>`).join('')}</div>
     <div class="card"><ul class="list" id="libList"></ul></div>`;
   const draw = () => {
     const q = libFilter.q.toLowerCase();
-    const rows = state.db.lookups.filter(l => (libFilter.src === 'all' || l.source?.type === libFilter.src)
-      && (!q || (l.result.text + ' ' + l.result.headline + ' ' + (l.result.translation || '')).toLowerCase().includes(q)));
-    $('#libList').innerHTML = rows.slice(0, 200).map(l => `<li data-open="${l.id}"><div class="en">${esc(l.result.text.slice(0, 90))}</div>
-      <div class="small muted">${esc(l.result.headline)} · ${esc(sourceText(l.source))} · ${fmtDate(l.createdAt)}</div></li>`).join('')
-      || '<li class="muted">없어요.</li>';
+    const notes = (libFilter.src === 'all' || libFilter.src === 'note') ? state.db.notes.filter(n => !q ||
+      [n.title, n.core, ...n.points, ...n.expressions.map(x => x.en + ' ' + x.ko), ...n.examples.map(x => x.en)].join(' ').toLowerCase().includes(q))
+      .map(n => ({ at: n.createdAt, html: `<li data-opennote="${n.id}"><div class="en">📝 ${esc(n.title)}</div>
+        <div class="small muted">${esc(n.core)} · ${fmtDate(n.createdAt)}</div></li>` })) : [];
+    const looks = libFilter.src === 'note' ? [] : state.db.lookups.filter(l => (libFilter.src === 'all' || l.source?.type === libFilter.src)
+      && (!q || (l.result.text + ' ' + l.result.headline + ' ' + (l.result.translation || '')).toLowerCase().includes(q)))
+      .map(l => ({ at: l.createdAt, html: `<li data-open="${l.id}"><div class="en">${esc(l.result.text.slice(0, 90))}</div>
+        <div class="small muted">${esc(l.result.headline)} · ${esc(sourceText(l.source))} · ${fmtDate(l.createdAt)}</div></li>` }));
+    const rows = [...notes, ...looks].sort((a, b) => b.at.localeCompare(a.at));
+    $('#libList').innerHTML = rows.slice(0, 200).map(r => r.html).join('') || '<li class="muted">없어요.</li>';
   };
   $('#libQ').oninput = e => { libFilter.q = e.target.value; draw(); };
   $('#libSrc').onclick = e => {
@@ -850,6 +1037,12 @@ window.addEventListener('hashchange', () => { if (location.hash !== '#review') s
 
 // 목록에서 기록 열기 (모든 화면 공통)
 view.addEventListener('click', e => {
+  const nli = e.target.closest('[data-opennote]');
+  if (nli) {
+    const n = state.db.notes.find(x => x.id === nli.dataset.opennote);
+    if (n) showNote(n);
+    return;
+  }
   const li = e.target.closest('[data-open]');
   if (!li) return;
   const l = state.db.lookups.find(x => x.id === li.dataset.open);
@@ -866,14 +1059,27 @@ async function takeShared() {
   history.replaceState(null, '', location.pathname + (location.hash || '#home'));
   const cache = await caches.open('share-inbox');
   const keys = await cache.keys();
-  const pdfs = [], images = [];
+  const pdfs = [], images = [], texts = [];
   for (const req of keys) {
     const res = await cache.match(req);
     const blob = await res.blob();
+    if (new URL(req.url).searchParams.get('kind') === 'text') {
+      texts.push(await blob.text());
+      await cache.delete(req);
+      continue;
+    }
     const name = decodeURIComponent(new URL(req.url).searchParams.get('name') || 'shared');
     const file = new File([blob], name, { type: blob.type });
     (file.type === 'application/pdf' ? pdfs : images).push(file);
     await cache.delete(req);
+  }
+  if (texts.length) {
+    // 챗봇 답 등 글을 공유받으면 '대화 가져오기'에 채워 둔다.
+    importDraft = (importDraft ? importDraft + '\n\n' : '') + texts.join('\n\n');
+    askMode = 'import';
+    location.hash = '#ask';
+    rerender();
+    toast('공유받은 글을 넣어 뒀어요. 더 붙여넣거나 바로 정리하세요.');
   }
   if (pdfs.length) importPdfs(pdfs);
   for (const img of images) {
