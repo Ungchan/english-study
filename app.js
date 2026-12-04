@@ -36,6 +36,9 @@ function daysSince(iso) {
   return Math.round((dayStart() - dayStart(new Date(iso))) / 86400000);
 }
 
+// 아이폰·아이패드: 다른 앱에서 '공유'로 보내기가 안 되므로 안내 문구를 바꾼다.
+const IS_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+
 const SOURCE_LABEL = { hailey: '헤일리', book: '원서', textbook: '교재', paper: '논문', other: '기타', note: '질문 노트' };
 
 function sourceText(src) {
@@ -631,13 +634,29 @@ screens.importChat = () => {
   view.innerHTML = askModeBar() + `
     <div class="card">
       <h2>챗봇 대화 가져오기</h2>
-      <p class="small muted">Claude 앱 등에서 물어본 대화를 복사해 붙여넣으세요. 답 하나만 복사해도 돼요.
-        Claude 앱에서 답을 길게 눌러 <b>공유 → 영어 공부</b>로 보내도 여기로 들어와요.</p>
+      <p class="small muted">Claude 앱 등에서 물어본 대화를 복사해 붙여넣으세요. 답 하나만 복사해도 되고, 여러 번 나눠 붙여도 돼요.
+        ${IS_IOS ? '' : 'Claude 앱에서 답을 길게 눌러 <b>공유 → 영어 공부</b>로 보내도 여기로 들어와요.'}</p>
+      <button class="full" id="impPaste" style="margin-bottom:8px">📋 복사한 내용 붙여넣기</button>
       <textarea id="impText" style="min-height:200px" placeholder="여기에 붙여넣기">${esc(importDraft)}</textarea>
-      <button class="primary full" id="impGo" style="margin-top:10px">📝 정리해서 저장</button>
+      <div class="row" style="margin-top:10px">
+        <button id="impClear">비우기</button>
+        <button class="primary grow" id="impGo">📝 정리해서 저장</button>
+      </div>
     </div>`;
   bindAskMode();
   $('#impText').oninput = e => { importDraft = e.target.value; };
+  $('#impPaste').onclick = async () => {
+    try {
+      const t = (await navigator.clipboard.readText()).trim();
+      if (!t) return toast('복사한 내용이 없어요');
+      importDraft = (importDraft.trim() ? importDraft.trim() + '\n\n' : '') + t;
+      $('#impText').value = importDraft;
+      toast('붙여넣었어요. 더 붙이거나 정리하세요.');
+    } catch {
+      toast('붙여넣기 권한이 없어요. 입력칸을 길게 눌러 붙여넣어 주세요.');
+    }
+  };
+  $('#impClear').onclick = () => { importDraft = ''; $('#impText').value = ''; };
   $('#impGo').onclick = async () => {
     const t = $('#impText').value.trim();
     if (t.length < 10) return toast('대화를 붙여넣어 주세요');
@@ -754,7 +773,7 @@ screens.book = () => {
       <div class="row"><b class="grow">${esc(book.title)}</b><button class="tiny" id="bkChange">책 바꾸기</button></div>
       ${pct !== null ? `<div class="progress" style="margin:8px 0"><i style="width:${pct}%"></i></div>` : ''}
       <div class="row small muted"><span class="grow">p.${book.currentPage || '?'}${book.totalPages ? ' / ' + book.totalPages : ''} · 찾아본 것 ${items.length}개</span>
-        <button class="tiny" id="bkPage">쪽수 고치기</button></div>
+        <button class="tiny" id="bkPage">책 정보 고치기</button></div>
     </div>
     <div class="row" style="justify-content:center;margin-bottom:10px">
       <div class="seg" id="bkMode">
@@ -779,9 +798,29 @@ screens.book = () => {
     </div>`;
   $('#bkChange').onclick = () => { setSettings({ activeBookId: null }); rerender(); };
   $('#bkPage').onclick = () => {
-    const p = prompt('지금 몇 쪽까지 읽었나요?', book.currentPage || '');
-    const n = parseInt(p, 10);
-    if (n) { book.currentPage = n; book.lastReadAt = nowIso(); touch(book); save(); rerender(); }
+    openSheet(`<h2>책 정보</h2>
+      <label>제목</label><input type="text" id="biTitle" value="${esc(book.title)}">
+      <label>지금 읽는 쪽</label><input type="number" id="biCur" inputmode="numeric" value="${book.currentPage || ''}">
+      <label>전체 쪽수 (모르면 비워 두세요)</label><input type="number" id="biTotal" inputmode="numeric" value="${book.totalPages || ''}">
+      <button class="primary full" id="biSave" style="margin-top:12px">저장</button>
+      <button class="ghost full" id="biDone" style="margin-top:6px">다 읽은 책으로 정리 (목록에서 숨기기)</button>`);
+    $('#biSave').onclick = () => {
+      const title = $('#biTitle').value.trim();
+      if (!title) return toast('제목을 입력해 주세요');
+      const cur = parseInt($('#biCur').value, 10) || null;
+      const total = parseInt($('#biTotal').value, 10) || null;
+      if (cur && total && cur > total) return toast('읽는 쪽이 전체 쪽수보다 커요');
+      if (cur !== book.currentPage) book.lastReadAt = nowIso();
+      Object.assign(book, { title, currentPage: cur, totalPages: total });
+      touch(book); save(); closeSheet(); rerender();
+      toast('책 정보를 고쳤어요');
+    };
+    $('#biDone').onclick = () => {
+      if (!confirm(`'${book.title}'을(를) 다 읽은 책으로 정리할까요? 찾아본 기록과 복습 카드는 그대로 남아요.`)) return;
+      book.deleted = true; book.finishedAt = nowIso(); touch(book);
+      setSettings({ activeBookId: null });
+      save(); closeSheet(); rerender();
+    };
   };
   $('#bkMode').onclick = e => {
     const b = e.target.closest('[data-mode]');
@@ -912,7 +951,9 @@ screens.lessons = () => {
   const lessons = [...state.db.lessons].sort((a, b) => b.no - a.no);
   view.innerHTML = `
     <button class="primary full" id="lsImport">📄 워크북 PDF 가져오기 (여러 개 가능)</button>
-    <p class="small muted">카톡에서 받은 PDF는 공유 → 영어 공부 앱으로 보내도 돼요.</p>
+    <p class="small muted">${IS_IOS
+      ? '아이폰: 카톡에서 PDF를 열고 공유 → <b>파일에 저장</b>한 뒤, 위 버튼에서 그 파일을 고르세요.'
+      : '카톡에서 받은 PDF는 공유 → 영어 공부 앱으로 보내도 돼요.'}</p>
     <div class="card"><ul class="list">${lessons.map(l => `<li data-lesson="${l.id}">
       <b>Lesson ${l.no}</b> ${esc(l.pattern)}</li>`).join('') || '<li class="muted">아직 없어요.</li>'}</ul></div>`;
   $('#lsImport').onclick = () => $('#pdfInput').click();

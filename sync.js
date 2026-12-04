@@ -97,13 +97,24 @@ async function getRemote(repo, token) {
 
 async function putRemote(repo, token, db, sha) {
   const url = `https://api.github.com/repos/${repo}/contents/${FILE}`;
-  const device = /Android/i.test(navigator.userAgent) ? (/Mobile/i.test(navigator.userAgent) ? '폰' : '태블릿') : 'PC';
+  const device = deviceName();
   const body = { message: `동기화 (${device}) ${new Date().toLocaleString('ko-KR')}`, content: toBase64(JSON.stringify(db, null, 1)) };
   if (sha) body.sha = sha;
   const res = await api(url, { method: 'PUT', headers: { ...headers(token), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (res.status === 409 || res.status === 422) return null; // 다른 기기가 먼저 올림 → 다시 받아서 합치기
   if (!res.ok) throw new SyncError(`GitHub 저장 오류 (${res.status})`, 'api');
   return (await res.json()).content.sha;
+}
+
+export function deviceName() {
+  const ua = navigator.userAgent;
+  if (/iPhone/i.test(ua)) return '아이폰';
+  // 아이패드 사파리는 맥처럼 자신을 알리므로 터치 지원으로 구분
+  if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) return '아이패드';
+  if (/Android/i.test(ua)) return /Mobile/i.test(ua) ? '안드로이드 폰' : '태블릿';
+  // 갤럭시탭 크롬은 컴퓨터처럼 알릴 때가 있어 터치 화면이면 태블릿으로 본다
+  if (/Linux/i.test(ua) && navigator.maxTouchPoints > 1) return '태블릿';
+  return 'PC';
 }
 
 // ---------- 동기화 한 번 ----------
